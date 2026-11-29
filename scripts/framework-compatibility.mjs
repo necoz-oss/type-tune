@@ -7,17 +7,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { expectedOutcomes, validateOutcomes } from './framework-compatibility-outcomes.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const binary = path.join(repo, 'target/release/type-tune');
 assert(fs.existsSync(binary), 'Build with pnpm build first');
 const selected = process.argv.slice(2);
-const names = selected.length ? selected : ['vue3', 'nuxt3', 'nuxt3-pages', 'nuxt4', 'vue27', 'nuxt2'];
+const names = selected.length ? selected : Object.keys(expectedOutcomes);
 const env = { ...process.env, CI: '1', NUXT_TELEMETRY_DISABLED: '1', NUXT_TELEMETRY_DISABLED_BY_ENV: '1' };
 const summaries = [];
 function run(dir, executable, args, label) {
   const output = spawnSync(executable, args, { cwd: dir, env, encoding: 'utf8', timeout: 240_000, maxBuffer: 32 * 1024 * 1024 });
-  const result = { label, status: output.status, output: `${output.stdout ?? ''}${output.stderr ?? ''}`.trim() };
+  const result = { label, cwd: dir, command: executable, args, status: output.status, output: `${output.stdout ?? ''}${output.stderr ?? ''}`.trim() };
   if (output.error) result.error = output.error.message;
   console.log(`${label}: ${result.status === 0 ? 'PASS' : 'FAIL'}${result.error ? ` (${result.error})` : ''}`);
   return result;
@@ -52,7 +53,7 @@ function select(plan, markdown, symbol) {
 }
 function changed(before, after) { return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => before[key] !== after[key]).sort(); }
 for (const name of names) {
-  assert(['vue3', 'nuxt3', 'nuxt3-pages', 'nuxt4', 'vue27', 'nuxt2'].includes(name), `unknown fixture ${name}`);
+  assert(Object.hasOwn(expectedOutcomes, name), `unknown fixture ${name}`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `type-tune-compat-${name}-`));
   const fixtureName = name === 'nuxt3-pages' ? 'nuxt3' : name;
   const fixture = path.join(repo, 'fixtures/framework-compatibility', fixtureName);
@@ -62,12 +63,12 @@ for (const name of names) {
   const step = result => { summary.steps.push(result); return result; };
   try {
     const install = step(run(dir, 'npm', ['ci', '--no-audit', '--no-fund'], 'npm ci'));
-    if (install.status !== 0) { summary.classification = 'BLOCKED'; continue; }
+    if (install.status !== 0) { summary.classification = 'BLOCKED'; summary.notes.push('Dependency installation failed.'); continue; }
     const pkg = name => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'))).version; } catch { return null; } };
     summary.versions = Object.fromEntries(['nuxt', 'vue', 'typescript', 'vue-tsc', '@vue/compiler-sfc', 'vue-template-compiler', 'vite', 'webpack'].map(name => [name, pkg(name)]).filter(([,v]) => v));
     if (name === 'nuxt3' || name === 'nuxt3-pages' || name === 'nuxt4') {
       const prepared = step(run(dir, local(dir, 'nuxt'), ['prepare'], 'nuxt prepare'));
-      if (prepared.status !== 0) { summary.classification = 'BLOCKED'; continue; }
+      if (prepared.status !== 0) { summary.classification = 'BLOCKED'; summary.notes.push('Framework preparation failed.'); continue; }
       const generatedPath = name === 'nuxt4' ? '.nuxt/tsconfig.app.json' : '.nuxt/tsconfig.json';
       const generated = JSON.parse(fs.readFileSync(path.join(dir, generatedPath)));
       const rootConfig = JSON.parse(fs.readFileSync(path.join(dir, 'tsconfig.json')));
@@ -161,7 +162,7 @@ for (const name of names) {
       fs.unlinkSync(blocked);
     }
     const plan = step(run(dir, binary, ['plan', '--project', 'tsconfig.json', '--out', 'plan.json', '--markdown', 'plan.md', '--min-referrers', '1'], 'plan'));
-    if (plan.status !== 0) { summary.classification = 'REGRESSION'; continue; }
+    if (plan.status !== 0) { summary.classification = 'REGRESSION'; summary.notes.push('Plan failed despite passing baseline.'); continue; }
     const planPath = path.join(dir, 'plan.json');
     const planData = JSON.parse(fs.readFileSync(planPath));
     const firstMarkdown = fs.readFileSync(path.join(dir, 'plan.md'), 'utf8');
@@ -209,7 +210,7 @@ for (const name of names) {
     const priorVue = name === 'vue3' ? fs.readFileSync(path.join(dir, 'src/Card.vue'), 'utf8') : null;
     const plain = name === 'vue3' ? fs.readFileSync(path.join(dir, 'src/Plain.vue')) : null;
     const applied = step(run(dir, binary, ['apply', '--plan', 'plan.json', '--markdown', 'plan.md'], 'reviewed apply'));
-    if (applied.status !== 0) { summary.classification = 'REGRESSION'; continue; }
+    if (applied.status !== 0) { summary.classification = 'REGRESSION'; summary.notes.push('Reviewed apply failed despite passing baseline.'); continue; }
     const after = snapshots(dir); summary.changedFiles = changed(before.files, after.files);
     assert.deepEqual(after.symlinks, before.symlinks, 'apply changed symlinks');
     const priorDirectories = new Set(before.directories);
@@ -243,6 +244,7 @@ for (const name of names) {
       : name === 'vue27' ? step(run(dir, process.execPath, ['build.cjs'], 'final Vue 2 template compile'))
       : step(run(dir, local(dir, 'nuxt'), ['build'], 'final nuxt build'));
     summary.classification = [finalTsc, finalVue, finalBuild, ...(finalNuxtCheck ? [finalNuxtCheck] : [])].every(r => r.status === 0) ? 'VERIFIED' : 'REGRESSION';
+    if (summary.classification === 'REGRESSION') summary.notes.push('Final compiler or build failed.');
   } catch (error) { summary.classification = 'REGRESSION'; summary.notes.push(String(error.stack ?? error)); }
   finally {
     summaries.push(summary);
@@ -252,4 +254,6 @@ for (const name of names) {
 const report = process.env.TYPE_TUNE_COMPAT_REPORT;
 if (report) fs.writeFileSync(report, JSON.stringify(summaries, null, 2) + '\n');
 for (const summary of summaries) console.log(`${summary.name}: ${summary.classification}${summary.notes.length ? ` — ${summary.notes.join(' ')}` : ''}`);
-if (summaries.some(s => s.classification === 'REGRESSION')) process.exitCode = 1;
+const errors = validateOutcomes(names, summaries);
+for (const error of errors) console.error(error);
+if (errors.length) process.exitCode = 1;
