@@ -1,0 +1,13 @@
+{
+  "name": "type-tune-compat-vue3",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "vue": "3.5.45",
+    "typescript": "6.0.3",
+    "vue-tsc": "3.3.14",
+    "vite": "6.4.6",
+    "@vitejs/plugin-vue": "5.2.4"
+  }
+}

@@ -1,0 +1,28 @@
+name: Framework compatibility
+
+on:
+  workflow_dispatch:
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.5"
+      - name: Build type-tune
+        run: cargo build --release --workspace
+      - name: Run pinned framework fixtures
+        run: node scripts/framework-compatibility.mjs
+        env:
+          TYPE_TUNE_COMPAT_REPORT: framework-compat-results.json
+      - name: Upload detailed results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: framework-compatibility-results
+          path: framework-compat-results.json
+          if-no-files-found: warn
