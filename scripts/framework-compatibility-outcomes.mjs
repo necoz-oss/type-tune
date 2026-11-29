@@ -21,3 +21,9 @@ export function validateOutcomes(names, summaries) {
   }
   return errors;
 }
+
+export function finishRun(names, summaries) {
+  const errors = validateOutcomes(names, summaries);
+  for (const error of errors) console.error(error);
+  if (errors.length) process.exitCode = 1;
+}

@@ -7,11 +7,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expectedOutcomes, validateOutcomes } from './framework-compatibility-outcomes.mjs';
+import { expectedOutcomes, finishRun } from './framework-compatibility-outcomes.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const binary = path.join(repo, 'target/release/type-tune');
-assert(fs.existsSync(binary), 'Build with pnpm build first');
 const selected = process.argv.slice(2);
 const names = selected.length ? selected : Object.keys(expectedOutcomes);
 const env = { ...process.env, CI: '1', NUXT_TELEMETRY_DISABLED: '1', NUXT_TELEMETRY_DISABLED_BY_ENV: '1' };
@@ -54,14 +53,19 @@ function select(plan, markdown, symbol) {
 function changed(before, after) { return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => before[key] !== after[key]).sort(); }
 for (const name of names) {
   assert(Object.hasOwn(expectedOutcomes, name), `unknown fixture ${name}`);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `type-tune-compat-${name}-`));
   const fixtureName = name === 'nuxt3-pages' ? 'nuxt3' : name;
   const fixture = path.join(repo, 'fixtures/framework-compatibility', fixtureName);
-  fs.cpSync(fixture, dir, { recursive: true });
-  if (name === 'nuxt3-pages') fs.unlinkSync(path.join(dir, 'app.vue'));
-  const summary = { name, node: process.version, npm: spawnSync('npm', ['--version'], { encoding: 'utf8' }).stdout.trim(), fixture: `fixtures/framework-compatibility/${fixtureName}`, config: 'tsconfig.json', steps: [], notes: [] };
+  const summary = { name, node: process.version, npm: null, fixture: `fixtures/framework-compatibility/${fixtureName}`, config: 'tsconfig.json', steps: [], notes: [] };
   const step = result => { summary.steps.push(result); return result; };
+  let dir;
   try {
+    assert(fs.existsSync(binary), 'Build with pnpm build first');
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), `type-tune-compat-${name}-`));
+    fs.cpSync(fixture, dir, { recursive: true });
+    if (name === 'nuxt3-pages') fs.unlinkSync(path.join(dir, 'app.vue'));
+    const npmVersion = step(run(dir, 'npm', ['--version'], 'npm --version'));
+    if (npmVersion.status !== 0) { summary.classification = 'BLOCKED'; summary.notes.push('Could not determine npm version.'); continue; }
+    summary.npm = npmVersion.output;
     const install = step(run(dir, 'npm', ['ci', '--no-audit', '--no-fund'], 'npm ci'));
     if (install.status !== 0) { summary.classification = 'BLOCKED'; summary.notes.push('Dependency installation failed.'); continue; }
     const pkg = name => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'))).version; } catch { return null; } };
@@ -248,12 +252,13 @@ for (const name of names) {
   } catch (error) { summary.classification = 'REGRESSION'; summary.notes.push(String(error.stack ?? error)); }
   finally {
     summaries.push(summary);
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (dir) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); }
+      catch (error) { summary.classification = 'REGRESSION'; summary.notes.push(`Cleanup failed: ${String(error.stack ?? error)}`); }
+    }
   }
 }
 const report = process.env.TYPE_TUNE_COMPAT_REPORT;
 if (report) fs.writeFileSync(report, JSON.stringify(summaries, null, 2) + '\n');
 for (const summary of summaries) console.log(`${summary.name}: ${summary.classification}${summary.notes.length ? ` — ${summary.notes.join(' ')}` : ''}`);
-const errors = validateOutcomes(names, summaries);
-for (const error of errors) console.error(error);
-if (errors.length) process.exitCode = 1;
+finishRun(names, summaries);
