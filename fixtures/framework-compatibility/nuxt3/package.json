@@ -1,0 +1,10 @@
+{
+  "name": "type-tune-compat-nuxt3",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "nuxt": "3.17.7",
+    "typescript": "5.8.3",
+    "vue-tsc": "2.2.12"
+  }
+}

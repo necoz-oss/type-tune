@@ -1,0 +1,10 @@
+{
+  "name": "type-tune-compat-nuxt4",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "nuxt": "4.2.2",
+    "typescript": "5.8.3",
+    "vue-tsc": "3.3.14"
+  }
+}

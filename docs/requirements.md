@@ -57,6 +57,8 @@ resolution. Packages without exports retain legacy lookup behavior.
 The project-local TypeScript compiler is used for final validation. A project should therefore have
 TypeScript available in its dependencies before an apply operation. Moves that change a `.vue`
 file also require `vue-tsc`, because `tsc` does not typecheck single-file components.
+For tested Vue and Nuxt versions, native configuration outcomes, and known discovery gaps, see
+the [Vue and Nuxt compatibility evidence](compatibility/vue-nuxt.md).
 Compiler validation inspects the effective compiler configuration and redirects build-info output
 for incremental or composite projects to private temporary files, which are removed after validation. Existing project build-info files are left unchanged on successful apply,
 dry-run, and validation failure. This does not sandbox arbitrary compiler or plugin side effects;
@@ -85,8 +87,8 @@ TypeScript strategies. A direct relative or alias type import can receive a spec
 Barrel imports, namespace imports, and statements that also bind a symbol that is not moving are
 reported as blockers and are not edited.
 
-If a selected `.vue` file cannot be parsed reliably — for example an unclosed script, a script
-without `lang="ts"` or `lang="tsx"`, an external `src` script, or a script with syntax errors —
+If a selected `.vue` file cannot be parsed reliably — for example an unclosed script, a JavaScript
+script or template outside the restricted subset above, an external `src` script, or a script with syntax errors —
 scan reports that limitation. The file is not treated as proof that nothing references the type.
 The limitation is project-wide: it is attached to every candidate and also reported once at the
 top level. JSON uses `analysisLimitations` and omits that field when the list is empty. Saved scan
