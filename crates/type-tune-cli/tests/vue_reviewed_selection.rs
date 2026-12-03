@@ -487,6 +487,34 @@ fn typescript_template_added_after_review_blocks_partial_apply() {
 }
 
 #[test]
+fn typescript_style_blocks_partial_apply_before_and_after_review() {
+    for add_after_review in [false, true] {
+        let fixture = Fixture::pair();
+        let script = "<script setup lang=\"ts\">const label = 1</script>";
+        let with_style = "<script setup lang=\"ts\">const label = 1</script><style>p { color: v-bind(\"({} as import('./alpha/a').A).id\"); }</style>";
+        fixture.write(
+            "src/Plain.vue",
+            if add_after_review { script } else { with_style },
+        );
+        plan(&fixture);
+        set_json_status(&fixture, &[("A", "apply")]);
+        if add_after_review {
+            fixture.write("src/Plain.vue", with_style);
+        }
+        let before = snapshot(&fixture.0);
+        for dry in [false, true] {
+            let mut args = vec!["apply", "--plan", "plan.json", "--accept-unreviewed"];
+            if dry {
+                args.push("--dry-run");
+            }
+            let apply = fixture.run(&args);
+            assert!(!apply.status.success(), "{}", output_text(&apply));
+            assert_unchanged(&fixture, &before);
+        }
+    }
+}
+
+#[test]
 fn approving_one_import_in_a_shared_component_leaves_the_other_specifier() {
     let fixture = Fixture::pair();
     fixture.write(

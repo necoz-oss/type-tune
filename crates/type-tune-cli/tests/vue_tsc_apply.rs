@@ -23,14 +23,69 @@ defineProps<{
 }>();
 </script>
 
-<style scoped>
-div {
-  color: red;
-}
-</style>
 "#;
 
 const STATIC_JS_COMPONENT: &str = "<template>\r\n<div v-pre class=\"card\"><!-- static text --><p title=\"Greeting\">Hello World!</p></div>\r\n</template>\r\n<script>export default { name: 'Plain' }</script>\r\n";
+
+#[test]
+#[ignore = "requires the pinned vue and vue-tsc devDependencies"]
+fn typescript_style_inline_import_is_reported_as_unresolved() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = RealFixture {
+        root: temp.path().to_path_buf(),
+    };
+    fixture.write("tsconfig.json", r#"{"compilerOptions":{"strict":true,"noEmit":true,"target":"ESNext","module":"ESNext","moduleResolution":"Bundler","skipLibCheck":true},"include":["src/**/*.ts","src/**/*.vue"]}"#);
+    fixture.write("src/model.ts", "export interface User { id: string }\n");
+    fixture.write(
+        "src/one.ts",
+        "import type { User } from './model'; export type One = User;\n",
+    );
+    fixture.write(
+        "src/two.ts",
+        "import type { User } from './model'; export type Two = User;\n",
+    );
+    fixture.write("src/Hidden.vue", "<script setup lang=\"ts\">const label = 1;</script><template><p v-pre>Card</p></template><style>p { color: v-bind(\"({} as import('./model').User).id\"); }</style>");
+    link_repository_modules(&repo, &fixture.root);
+    let initial = run_vue_tsc(&fixture.root);
+    assert!(initial.status.success(), "{}", output_text(&initial));
+    fixture.write("src/model.ts", "export interface User { other: string }\n");
+    let broken = run_vue_tsc(&fixture.root);
+    assert!(
+        !broken.status.success() && output_text(&broken).contains("Property 'id'"),
+        "{}",
+        output_text(&broken)
+    );
+    fixture.write("src/model.ts", "export interface User { id: string }\n");
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "1",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(json["analysisLimitations"][0]["path"], "src/Hidden.vue");
+    assert!(
+        json["analysisLimitations"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("style")
+    );
+    let user = json["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["symbolName"] == "User")
+        .unwrap();
+    assert_eq!(user["analysisLimitations"], json["analysisLimitations"]);
+}
 
 #[test]
 #[ignore = "requires the pinned vue and vue-tsc devDependencies"]

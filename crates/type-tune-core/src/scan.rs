@@ -291,8 +291,12 @@ fn parse_project_files(files: &[(String, String)]) -> Result<ParsedProject> {
     for (path, source) in files {
         match vue::parse_analysis_source(path, source)? {
             SourceParse::Analyzed(file) => {
-                if file.template_uncertain {
-                    limitations.push(vue::template_limitation(&file.path));
+                if file.template_uncertain || file.style_uncertain {
+                    limitations.push(vue::content_analysis_limitation(
+                        &file.path,
+                        file.template_uncertain,
+                        file.style_uncertain,
+                    ));
                 }
                 analyzed.push(file);
             }

@@ -23,6 +23,8 @@ pub(crate) struct AnalyzedSource {
     pub(crate) role: SourceRole,
     /// Template content that cannot be proven independent of project types.
     pub(crate) template_uncertain: bool,
+    /// Style content may contain typechecked CSS v-bind expressions.
+    pub(crate) style_uncertain: bool,
 }
 
 /// Result of reading one discovered project file.
@@ -48,6 +50,7 @@ pub(crate) fn parse_analysis_source(path: &str, source: &str) -> Result<SourcePa
             script_ranges: Vec::new(),
             role: SourceRole::WritableTypeScript,
             template_uncertain: false,
+            style_uncertain: false,
         }));
     }
     Ok(match extract_vue_typescript(path, source) {
@@ -70,6 +73,7 @@ pub(crate) fn parse_analysis_source(path: &str, source: &str) -> Result<SourcePa
             dialect,
             script_ranges,
             template_uncertain,
+            style_uncertain,
         } => match parse_exact_dialect(&embedded, dialect)? {
             Some(parsed) => SourceParse::Analyzed(AnalyzedSource {
                 path: path.to_owned(),
@@ -77,6 +81,7 @@ pub(crate) fn parse_analysis_source(path: &str, source: &str) -> Result<SourcePa
                 script_ranges,
                 role: SourceRole::ReadOnlyVue,
                 template_uncertain,
+                style_uncertain,
             }),
             None => SourceParse::Unsupported(limitation(
                 path,
@@ -95,6 +100,7 @@ enum VueExtract {
         dialect: TypeScriptDialect,
         script_ranges: Vec<(usize, usize)>,
         template_uncertain: bool,
+        style_uncertain: bool,
     },
 }
 
@@ -124,6 +130,7 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
     let mut javascript_other_content = false;
     let mut saw_template = false;
     let mut template_uncertain = false;
+    let mut style_uncertain = false;
     let mut saw_script = false;
     let mut saw_script_setup = false;
     while index < bytes.len() {
@@ -189,6 +196,9 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
             if tag.name != "script" {
                 javascript_other_content = true;
             }
+            if tag.name == "style" {
+                style_uncertain = true;
+            }
             index = tag.open_end;
             continue;
         }
@@ -229,6 +239,9 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
             if tag.name == "template" {
                 template_uncertain = true;
             }
+            if tag.name == "style" {
+                style_uncertain = true;
+            }
         }
         index = after;
     }
@@ -265,6 +278,7 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
         embedded,
         dialect,
         template_uncertain,
+        style_uncertain,
         script_ranges: scripts
             .iter()
             .map(|script| (script.content_start, script.content_end))
@@ -571,12 +585,28 @@ fn content_limitation(path: &str) -> AnalysisLimitation {
     }
 }
 
-pub(crate) fn template_limitation(path: &str) -> AnalysisLimitation {
+pub(crate) fn content_analysis_limitation(
+    path: &str,
+    template: bool,
+    style: bool,
+) -> AnalysisLimitation {
+    let detail = match (template, style) {
+        (true, true) => {
+            "its template and style may contain type references that cannot be analyzed safely"
+        }
+        (true, false) => {
+            "its template may contain type references that cannot be analyzed safely, including with custom interpolation delimiters"
+        }
+        (false, true) => {
+            "its style may contain typechecked CSS v-bind expressions that cannot be analyzed safely"
+        }
+        (false, false) => unreachable!("a limitation requires uncertain content"),
+    };
     AnalysisLimitation {
         path: path.to_owned(),
         reason: ANALYSIS_LIMITATION_UNRESOLVED_VUE.to_owned(),
         message: format!(
-            "{path} could not be analyzed: its template may contain type references that cannot be analyzed safely, including with custom interpolation delimiters. The component stays unresolved, so this scan cannot safely move any candidate. Correct or exclude the component and regenerate the plan."
+            "{path} could not be analyzed: {detail}. The component stays unresolved, so this scan cannot safely move any candidate. Correct or exclude the component and regenerate the plan."
         ),
     }
 }

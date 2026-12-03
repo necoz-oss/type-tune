@@ -24,6 +24,67 @@ fn user_type() -> &'static str {
 }
 
 #[test]
+fn typescript_components_with_styles_block_moves_and_keep_script_referrers() {
+    let root = write_project(&[
+        ("tsconfig.json", r#"{"include":["src"]}"#),
+        ("src/types.ts", user_type()),
+        (
+            "src/one.ts",
+            "import type { User } from './types'; export type One = User;",
+        ),
+        (
+            "src/Card.vue",
+            "<script setup lang=\"ts\">import type { User } from './types'; defineProps<{user: User}>()</script><template><p v-pre>Card</p></template><style>p { color: v-bind(\"({} as import('./types').User).id\"); }</style>",
+        ),
+        (
+            "src/External.vue",
+            "<script setup lang=\"ts\">const x = 1</script><style src=\"./external.css\" />",
+        ),
+        (
+            "src/Preprocessed.vue",
+            "<script setup lang=\"ts\">const x = 1</script><style lang=\"scss\">$color: red;</style>",
+        ),
+    ]);
+    let scan = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
+    let paths: Vec<_> = scan
+        .analysis_limitations
+        .iter()
+        .map(|l| l.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        ["src/Card.vue", "src/External.vue", "src/Preprocessed.vue"]
+    );
+    assert!(
+        scan.analysis_limitations
+            .iter()
+            .all(|l| l.message.contains("style"))
+    );
+    let user = scan
+        .candidates
+        .iter()
+        .find(|c| c.symbol_name == "User")
+        .unwrap();
+    assert!(
+        user.readonly_referrers
+            .iter()
+            .any(|r| r.path == "src/Card.vue")
+    );
+    assert_eq!(user.analysis_limitations, scan.analysis_limitations);
+    assert!(
+        plan_extraction_rewrite(
+            std::slice::from_ref(user),
+            &std::collections::BTreeMap::new()
+        )
+        .is_err()
+    );
+    assert_eq!(
+        scan,
+        scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap()
+    );
+}
+
+#[test]
 fn typescript_components_with_uncertain_templates_block_moves() {
     let root = write_project(&[
         (
@@ -400,7 +461,7 @@ fn reports_malformed_vue_files_without_counting_partial_usage() {
 }
 
 #[test]
-fn rewrites_vue_script_specifiers_without_touching_template_or_style() {
+fn rewrites_vue_script_specifiers_without_touching_template() {
     let root = write_project(&[
         ("tsconfig.json", r#"{"include":["src"]}"#),
         ("src/types.ts", user_type()),
@@ -414,7 +475,7 @@ fn rewrites_vue_script_specifiers_without_touching_template_or_style() {
         ),
         (
             "src/Card.vue",
-            "<template><p v-pre>User</p></template>\n<script setup lang=\"ts\">\nimport type { User } from \"./types\";\ndefineProps<{ user: User }>();\n</script>\n<style>.user { color: User; }</style>\n",
+            "<template><p v-pre>User</p></template>\n<script setup lang=\"ts\">\nimport type { User } from \"./types\";\ndefineProps<{ user: User }>();\n</script>\n",
         ),
     ]);
     let before = fs::read(root.path().join("src/types.ts")).unwrap();
@@ -447,10 +508,6 @@ fn rewrites_vue_script_specifiers_without_touching_template_or_style() {
     let vue = changes.get("src/Card.vue").expect("vue edit");
     assert!(
         vue.contains("<template><p v-pre>User</p></template>\n"),
-        "{vue}"
-    );
-    assert!(
-        vue.contains("<style>.user { color: User; }</style>\n"),
         "{vue}"
     );
     assert!(
