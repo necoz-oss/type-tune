@@ -21,6 +21,8 @@ pub(crate) struct AnalyzedSource {
     pub(crate) script_ranges: Vec<(usize, usize)>,
     /// Whether the rewrite pipeline may edit this file.
     pub(crate) role: SourceRole,
+    /// Template content that cannot be proven independent of project types.
+    pub(crate) template_uncertain: bool,
 }
 
 /// Result of reading one discovered project file.
@@ -45,6 +47,7 @@ pub(crate) fn parse_analysis_source(path: &str, source: &str) -> Result<SourcePa
             parsed: crate::parser::parse_source(source)?,
             script_ranges: Vec::new(),
             role: SourceRole::WritableTypeScript,
+            template_uncertain: false,
         }));
     }
     Ok(match extract_vue_typescript(path, source) {
@@ -66,12 +69,14 @@ pub(crate) fn parse_analysis_source(path: &str, source: &str) -> Result<SourcePa
             embedded,
             dialect,
             script_ranges,
+            template_uncertain,
         } => match parse_exact_dialect(&embedded, dialect)? {
             Some(parsed) => SourceParse::Analyzed(AnalyzedSource {
                 path: path.to_owned(),
                 parsed,
                 script_ranges,
                 role: SourceRole::ReadOnlyVue,
+                template_uncertain,
             }),
             None => SourceParse::Unsupported(limitation(
                 path,
@@ -89,6 +94,7 @@ enum VueExtract {
         embedded: String,
         dialect: TypeScriptDialect,
         script_ranges: Vec<(usize, usize)>,
+        template_uncertain: bool,
     },
 }
 
@@ -117,6 +123,7 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
     let mut javascript = None;
     let mut javascript_other_content = false;
     let mut saw_template = false;
+    let mut template_uncertain = false;
     let mut saw_script = false;
     let mut saw_script_setup = false;
     while index < bytes.len() {
@@ -177,6 +184,7 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
                     ));
                 }
                 saw_template = true;
+                template_uncertain = true;
             }
             if tag.name != "script" {
                 javascript_other_content = true;
@@ -218,6 +226,9 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
             || !static_vue_template(&source[tag.open_end..content_end])
         {
             javascript_other_content = true;
+            if tag.name == "template" {
+                template_uncertain = true;
+            }
         }
         index = after;
     }
@@ -253,6 +264,7 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
     VueExtract::TypeScript {
         embedded,
         dialect,
+        template_uncertain,
         script_ranges: scripts
             .iter()
             .map(|script| (script.content_start, script.content_end))
@@ -555,6 +567,16 @@ fn content_limitation(path: &str) -> AnalysisLimitation {
         reason: ANALYSIS_LIMITATION_UNRESOLVED_VUE.to_owned(),
         message: format!(
             "{path} could not be analyzed: its component has template, style, or custom-block content whose dependencies cannot be established safely. The component stays unresolved, so this scan cannot safely move any candidate. Correct or exclude the component from the project and regenerate the plan."
+        ),
+    }
+}
+
+pub(crate) fn template_limitation(path: &str) -> AnalysisLimitation {
+    AnalysisLimitation {
+        path: path.to_owned(),
+        reason: ANALYSIS_LIMITATION_UNRESOLVED_VUE.to_owned(),
+        message: format!(
+            "{path} could not be analyzed: its template may contain type references that cannot be analyzed safely, including with custom interpolation delimiters. The component stays unresolved, so this scan cannot safely move any candidate. Correct or exclude the component and regenerate the plan."
         ),
     }
 }

@@ -38,7 +38,7 @@ impl Fixture {
         );
         fixture.write(
             "src/alpha/A.vue",
-            "<script setup lang=\"ts\">\nimport type { A } from \"./a\";\ndefineProps<{ item: A }>();\n</script>\n<template><p>A</p></template>\n",
+            "<script setup lang=\"ts\">\nimport type { A } from \"./a\";\ndefineProps<{ item: A }>();\n</script>\n<template><p v-pre>A</p></template>\n",
         );
         fixture.write("src/beta/b.ts", "export type B = { id: string }\n");
         fixture.write(
@@ -47,7 +47,7 @@ impl Fixture {
         );
         fixture.write(
             "src/beta/B.vue",
-            "<script setup lang=\"ts\">\nimport type { B } from \"./b\";\ndefineProps<{ item: B }>();\n</script>\n<template><p>B</p></template>\n",
+            "<script setup lang=\"ts\">\nimport type { B } from \"./b\";\ndefineProps<{ item: B }>();\n</script>\n<template><p v-pre>B</p></template>\n",
         );
         fixture
     }
@@ -234,7 +234,7 @@ fn markdown_approval_moves_only_a_and_restores_the_dry_run() {
     assert!(text.contains("1 ignored"), "{text}");
     let updated = fs::read_to_string(fixture.0.join("src/alpha/A.vue")).unwrap();
     assert!(updated.contains("./types/alpha"), "{updated}");
-    assert!(updated.contains("<p>A</p>"), "{updated}");
+    assert!(updated.contains("<p v-pre>A</p>"), "{updated}");
     assert_eq!(
         fs::read(fixture.0.join("src/beta/B.vue")).unwrap(),
         before.files["src/beta/B.vue"]
@@ -349,7 +349,7 @@ fn ignored_namespace_import_does_not_block_an_approved_named_import() {
     let fixture = Fixture::pair();
     fixture.write(
         "src/beta/B.vue",
-        "<script setup lang=\"ts\">\nimport type * as Beta from \"./b\";\ndefineProps<{ item: Beta.B }>();\n</script>\n<template><p>B</p></template>\n",
+        "<script setup lang=\"ts\">\nimport type * as Beta from \"./b\";\ndefineProps<{ item: Beta.B }>();\n</script>\n<template><p v-pre>B</p></template>\n",
     );
     stub_compilers(&fixture.0);
     let scan = fixture.run(&[
@@ -397,7 +397,7 @@ fn approved_namespace_import_is_rejected_without_writes() {
     let fixture = Fixture::pair();
     fixture.write(
         "src/beta/B.vue",
-        "<script setup lang=\"ts\">\nimport type * as Beta from \"./b\";\ndefineProps<{ item: Beta.B }>();\n</script>\n<template><p>B</p></template>\n",
+        "<script setup lang=\"ts\">\nimport type * as Beta from \"./b\";\ndefineProps<{ item: Beta.B }>();\n</script>\n<template><p v-pre>B</p></template>\n",
     );
     plan(&fixture);
     set_json_status(&fixture, &[("B", "apply")]);
@@ -455,11 +455,43 @@ fn javascript_template_added_after_review_blocks_apply() {
 }
 
 #[test]
+fn typescript_template_added_after_review_blocks_partial_apply() {
+    let fixture = Fixture::pair();
+    fixture.write(
+        "src/Plain.vue",
+        "<script setup lang=\"ts\">const label = 1</script>",
+    );
+    plan(&fixture);
+    set_json_status(&fixture, &[("A", "apply")]);
+    fixture.write("src/Plain.vue", "<script setup lang=\"ts\">const label = 1</script><template>{{ ({} as import('./alpha/a').A).id }}</template>");
+    let before = snapshot(&fixture.0);
+    for args in [
+        vec!["apply", "--plan", "plan.json", "--accept-unreviewed"],
+        vec![
+            "apply",
+            "--plan",
+            "plan.json",
+            "--accept-unreviewed",
+            "--dry-run",
+        ],
+    ] {
+        let apply = fixture.run(&args);
+        assert!(!apply.status.success(), "{}", output_text(&apply));
+        assert!(
+            output_text(&apply).contains("Regenerate the plan"),
+            "{}",
+            output_text(&apply)
+        );
+        assert_unchanged(&fixture, &before);
+    }
+}
+
+#[test]
 fn approving_one_import_in_a_shared_component_leaves_the_other_specifier() {
     let fixture = Fixture::pair();
     fixture.write(
         "src/shared/Card.vue",
-        "<script setup lang=\"ts\">\nimport type { A } from \"../alpha/a\";\nimport type { B } from \"../beta/b\";\ndefineProps<{ a: A; b: B }>();\n</script>\n<template><p>shared</p></template>\n",
+        "<script setup lang=\"ts\">\nimport type { A } from \"../alpha/a\";\nimport type { B } from \"../beta/b\";\ndefineProps<{ a: A; b: B }>();\n</script>\n<template><p v-pre>shared</p></template>\n",
     );
     stub_compilers(&fixture.0);
     plan(&fixture);
@@ -470,7 +502,7 @@ fn approving_one_import_in_a_shared_component_leaves_the_other_specifier() {
     let card = fs::read_to_string(fixture.0.join("src/shared/Card.vue")).unwrap();
     assert!(card.contains("../alpha/types/alpha"), "{card}");
     assert!(card.contains("from \"../beta/b\""), "{card}");
-    assert!(card.contains("<p>shared</p>"), "{card}");
+    assert!(card.contains("<p v-pre>shared</p>"), "{card}");
     assert_eq!(
         fs::read_to_string(fixture.0.join("src/beta/B.vue")).unwrap(),
         before_b
@@ -486,7 +518,7 @@ fn mixed_import_with_an_unmoved_symbol_is_still_rejected() {
     );
     fixture.write(
         "src/alpha/A.vue",
-        "<script setup lang=\"ts\">\nimport type { A, Kept } from \"./a\";\ndefineProps<{ item: A; kept: Kept }>();\n</script>\n<template><p>A</p></template>\n",
+        "<script setup lang=\"ts\">\nimport type { A, Kept } from \"./a\";\ndefineProps<{ item: A; kept: Kept }>();\n</script>\n<template><p v-pre>A</p></template>\n",
     );
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
