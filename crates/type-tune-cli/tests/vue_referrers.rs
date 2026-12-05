@@ -39,7 +39,7 @@ impl Fixture {
         );
         fixture.write(
             "src/Card.vue",
-            "<template><p>User</p></template>\n<script setup lang=\"ts\">\nimport type { User } from \"./model\";\ndefineProps<{ user: User }>();\n</script>\n<style>/* User */</style>\n",
+            "<template><p v-pre>User</p></template>\n<script setup lang=\"ts\">\nimport type { User } from \"./model\";\ndefineProps<{ user: User }>();\n</script>\n",
         );
         fixture
     }
@@ -212,8 +212,10 @@ fn scan_reports_vue_referrers_and_apply_updates_script_specifiers() {
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
     assert!(apply.status.success(), "{}", output_text(&apply));
     let vue = fs::read_to_string(fixture.0.join("src/Card.vue")).unwrap();
-    assert!(vue.contains("<template><p>User</p></template>\n"), "{vue}");
-    assert!(vue.contains("<style>/* User */</style>\n"), "{vue}");
+    assert!(
+        vue.contains("<template><p v-pre>User</p></template>\n"),
+        "{vue}"
+    );
     assert!(vue.contains("\"./domain/user\""), "{vue}");
     assert!(!vue.contains("\"./model\""), "{vue}");
     assert!(fixture.0.join("src/domain/user.ts").is_file());

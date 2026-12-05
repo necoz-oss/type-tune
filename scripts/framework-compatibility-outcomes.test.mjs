@@ -10,9 +10,9 @@ import { expectedOutcomes, validateOutcomes } from './framework-compatibility-ou
 const all = Object.entries(expectedOutcomes).map(([name, classification]) => ({ name, classification }));
 const cases = [
   ['all expected outcomes', all, 0],
-  ['verified fixture blocked', all.map(s => s.name === 'vue3' ? { ...s, classification: 'BLOCKED' } : s), 1],
-  ['verified fixture regression', all.map(s => s.name === 'vue3' ? { ...s, classification: 'REGRESSION' } : s), 1],
-  ['unsupported fixture blocked', all.map(s => s.name === 'nuxt3' ? { ...s, classification: 'BLOCKED' } : s), 1],
+  ['unsupported fixture blocked', all.map(s => s.name === 'vue3' ? { ...s, classification: 'BLOCKED' } : s), 1],
+  ['unsupported fixture regression', all.map(s => s.name === 'vue3' ? { ...s, classification: 'REGRESSION' } : s), 1],
+  ['Nuxt fixture blocked', all.map(s => s.name === 'nuxt3' ? { ...s, classification: 'BLOCKED' } : s), 1],
   ['unsupported fixture verified', all.map(s => s.name === 'nuxt3' ? { ...s, classification: 'VERIFIED' } : s), 1],
   ['missing classification', all.map(s => s.name === 'vue3' ? { name: s.name } : s), 1],
   ['unknown classification', all.map(s => s.name === 'vue3' ? { ...s, classification: 'UNKNOWN' } : s), 1],
