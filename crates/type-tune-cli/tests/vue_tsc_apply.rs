@@ -23,6 +23,11 @@ defineProps<{
 }>();
 </script>
 
+<style scoped>
+div {
+  color: red;
+}
+</style>
 "#;
 
 const STATIC_JS_COMPONENT: &str = "<template>\r\n<div v-pre class=\"card\"><!-- static text --><p title=\"Greeting\">Hello World!</p></div>\r\n</template>\r\n<script>export default { name: 'Plain' }</script>\r\n";

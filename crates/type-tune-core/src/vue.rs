@@ -240,7 +240,7 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
                 template_uncertain = true;
             }
             if tag.name == "style" {
-                style_uncertain = true;
+                style_uncertain |= !static_vue_style(&tag, &source[tag.open_end..content_end]);
             }
         }
         index = after;
@@ -283,6 +283,76 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
             .iter()
             .map(|script| (script.content_start, script.content_end))
             .collect(),
+    }
+}
+
+// Only accept a deliberately small, structurally complete CSS grammar: simple selectors and
+// identifier-valued declarations. It excludes functions, escapes, comments, strings, custom
+// properties, at-rules and preprocessors, so Vue cannot find a CSS v-bind expression in it.
+fn static_vue_style(tag: &StartTag, source: &str) -> bool {
+    if !tag.attributes.is_empty()
+        && !(tag.attributes.len() == 1 && tag.attributes[0] == ("scoped".into(), None))
+    {
+        return false;
+    }
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    fn ident(bytes: &[u8], i: &mut usize) -> bool {
+        if !bytes.get(*i).is_some_and(u8::is_ascii_alphabetic) {
+            return false;
+        }
+        *i += 1;
+        while bytes
+            .get(*i)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        {
+            *i += 1;
+        }
+        true
+    }
+    loop {
+        i = skip_whitespace(bytes, i);
+        if i == bytes.len() {
+            return true;
+        }
+        if matches!(bytes[i], b'.' | b'#') {
+            i += 1;
+        }
+        if !ident(bytes, &mut i) {
+            return false;
+        }
+        i = skip_whitespace(bytes, i);
+        if bytes.get(i) != Some(&b'{') {
+            return false;
+        }
+        i += 1;
+        loop {
+            i = skip_whitespace(bytes, i);
+            if bytes.get(i) == Some(&b'}') {
+                i += 1;
+                break;
+            }
+            if !ident(bytes, &mut i) {
+                return false;
+            }
+            i = skip_whitespace(bytes, i);
+            if bytes.get(i) != Some(&b':') {
+                return false;
+            }
+            i = skip_whitespace(bytes, i + 1);
+            if !ident(bytes, &mut i) {
+                return false;
+            }
+            i = skip_whitespace(bytes, i);
+            match bytes.get(i) {
+                Some(b';') => i += 1,
+                Some(b'}') => {
+                    i += 1;
+                    break;
+                }
+                _ => return false,
+            }
+        }
     }
 }
 
@@ -815,6 +885,60 @@ fn is_attribute_char(byte: u8) -> bool {
 mod tests {
     use super::parse_analysis_source;
     use crate::vue::SourceParse;
+
+    #[test]
+    fn static_css_whitelist_rejects_expressions_and_unknown_syntax() {
+        for css in [
+            "p { color: red; }",
+            ".card { color: red; background: blue }",
+            "",
+        ] {
+            let source = format!(
+                "<script setup lang=\"ts\">const x = 1</script><style scoped>{css}</style>"
+            );
+            let SourceParse::Analyzed(file) = parse_analysis_source("Card.vue", &source).unwrap()
+            else {
+                panic!("expected analyzed")
+            };
+            assert!(!file.style_uncertain, "{css}");
+        }
+        for css in [
+            "p { color: v-bind(color); }",
+            "p { color: v-bind(\"({} as import('./x').T).name\"); }",
+            "p { --color: red; }",
+            "p { color: red",
+            "p { color: red; }}",
+            "p { color: /*x*/ red; }",
+            r"p { color: \76-bind(x); }",
+            "@import 'x.css';",
+            ".card { color: $x; }",
+            ".card { color: #{x}; }",
+        ] {
+            let source =
+                format!("<script setup lang=\"ts\">const x = 1</script><style>{css}</style>");
+            match parse_analysis_source("Card.vue", &source).unwrap() {
+                SourceParse::Analyzed(file) => assert!(file.style_uncertain, "{css}"),
+                SourceParse::Unsupported(_) => {}
+                SourceParse::NoTypeScript => panic!("missing script"),
+            }
+        }
+        for attrs in [
+            "lang=\"scss\"",
+            "lang=\"css\"",
+            "src=\"./x.css\"",
+            "module",
+            "scoped scoped",
+        ] {
+            let source = format!(
+                "<script setup lang=\"ts\">const x = 1</script><style {attrs}>p {{ color: red; }}</style>"
+            );
+            match parse_analysis_source("Card.vue", &source).unwrap() {
+                SourceParse::Analyzed(file) => assert!(file.style_uncertain, "{attrs}"),
+                SourceParse::Unsupported(_) => {}
+                SourceParse::NoTypeScript => panic!("missing script"),
+            }
+        }
+    }
 
     fn script_of(source: &str) -> String {
         match parse_analysis_source("src/Card.vue", source).expect("parses") {
