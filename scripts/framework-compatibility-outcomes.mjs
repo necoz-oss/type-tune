@@ -1,10 +1,10 @@
 export const expectedOutcomes = Object.freeze({
-  vue3: 'VERIFIED',
+  vue3: 'UNSUPPORTED',
   nuxt3: 'UNSUPPORTED',
-  'nuxt3-pages': 'VERIFIED',
+  'nuxt3-pages': 'UNSUPPORTED',
   nuxt4: 'UNSUPPORTED',
-  vue27: 'VERIFIED',
-  nuxt2: 'VERIFIED',
+  vue27: 'UNSUPPORTED',
+  nuxt2: 'UNSUPPORTED',
 });
 
 // Validate exactly the fixtures requested, including missing and duplicate results.

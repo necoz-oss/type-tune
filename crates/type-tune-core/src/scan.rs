@@ -290,7 +290,16 @@ fn parse_project_files(files: &[(String, String)]) -> Result<ParsedProject> {
     let mut limitations = Vec::new();
     for (path, source) in files {
         match vue::parse_analysis_source(path, source)? {
-            SourceParse::Analyzed(file) => analyzed.push(file),
+            SourceParse::Analyzed(file) => {
+                if file.template_uncertain || file.style_uncertain {
+                    limitations.push(vue::content_analysis_limitation(
+                        &file.path,
+                        file.template_uncertain,
+                        file.style_uncertain,
+                    ));
+                }
+                analyzed.push(file);
+            }
             SourceParse::NoTypeScript => {}
             SourceParse::Unsupported(limitation) => limitations.push(limitation),
         }

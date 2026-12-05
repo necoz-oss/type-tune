@@ -23,6 +23,141 @@ fn user_type() -> &'static str {
     "export interface User { id: string }\nexport interface Other { id: string }\n"
 }
 
+#[test]
+fn typescript_components_with_styles_block_moves_and_keep_script_referrers() {
+    let root = write_project(&[
+        ("tsconfig.json", r#"{"include":["src"]}"#),
+        ("src/types.ts", user_type()),
+        (
+            "src/one.ts",
+            "import type { User } from './types'; export type One = User;",
+        ),
+        (
+            "src/Card.vue",
+            "<script setup lang=\"ts\">import type { User } from './types'; defineProps<{user: User}>()</script><template><p v-pre>Card</p></template><style>p { color: v-bind(\"({} as import('./types').User).id\"); }</style>",
+        ),
+        (
+            "src/External.vue",
+            "<script setup lang=\"ts\">const x = 1</script><style src=\"./external.css\" />",
+        ),
+        (
+            "src/Preprocessed.vue",
+            "<script setup lang=\"ts\">const x = 1</script><style lang=\"scss\">$color: red;</style>",
+        ),
+    ]);
+    let scan = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
+    let paths: Vec<_> = scan
+        .analysis_limitations
+        .iter()
+        .map(|l| l.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        ["src/Card.vue", "src/External.vue", "src/Preprocessed.vue"]
+    );
+    assert!(
+        scan.analysis_limitations
+            .iter()
+            .all(|l| l.message.contains("style"))
+    );
+    let user = scan
+        .candidates
+        .iter()
+        .find(|c| c.symbol_name == "User")
+        .unwrap();
+    assert!(
+        user.readonly_referrers
+            .iter()
+            .any(|r| r.path == "src/Card.vue")
+    );
+    assert_eq!(user.analysis_limitations, scan.analysis_limitations);
+    assert!(
+        plan_extraction_rewrite(
+            std::slice::from_ref(user),
+            &std::collections::BTreeMap::new()
+        )
+        .is_err()
+    );
+    assert_eq!(
+        scan,
+        scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap()
+    );
+}
+
+#[test]
+fn typescript_components_with_uncertain_templates_block_moves() {
+    let root = write_project(&[
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}},"include":["src"]}"#,
+        ),
+        ("src/types.ts", user_type()),
+        ("src/barrel.ts", "export type { User } from './types';"),
+        (
+            "src/one.ts",
+            "import type { User } from './types'; export type One = User;",
+        ),
+        (
+            "src/Relative.vue",
+            "<script setup lang=\"ts\">const label = 1</script><template>{{ ({} as import('./types').User).id }}</template>",
+        ),
+        (
+            "src/Alias.vue",
+            "<script setup lang=\"ts\">const label = 1</script><template>{{ ({} as import('@/types').User).id }}</template>",
+        ),
+        (
+            "src/Barrel.vue",
+            "<script setup lang=\"ts\">const label = 1</script><template>{{ ({} as import('@/barrel').User).id }}</template>",
+        ),
+        (
+            "src/Custom.vue",
+            "<script setup lang=\"ts\">const label = 1</script><template><p>[[ ({} as import('./types').User).id ]]</p></template>",
+        ),
+        (
+            "src/Script.vue",
+            "<script setup lang=\"ts\">import type { User } from './types'; defineProps<{user: User}>()</script><template>{{ user.id }}</template>",
+        ),
+    ]);
+    let scan = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
+    let paths: Vec<_> = scan
+        .analysis_limitations
+        .iter()
+        .map(|l| l.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "src/Alias.vue",
+            "src/Barrel.vue",
+            "src/Custom.vue",
+            "src/Relative.vue",
+            "src/Script.vue"
+        ]
+    );
+    let user = scan
+        .candidates
+        .iter()
+        .find(|c| c.symbol_name == "User")
+        .unwrap();
+    assert!(
+        user.readonly_referrers
+            .iter()
+            .any(|r| r.path == "src/Script.vue")
+    );
+    assert_eq!(user.analysis_limitations, scan.analysis_limitations);
+    assert!(
+        plan_extraction_rewrite(
+            std::slice::from_ref(user),
+            &std::collections::BTreeMap::new()
+        )
+        .is_err()
+    );
+    assert_eq!(
+        scan,
+        scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap()
+    );
+}
+
 fn referrers_for(root: &Path, symbol: &str) -> (Vec<String>, Vec<String>, usize) {
     let candidates = scan_tsconfig(&root.join("tsconfig.json")).expect("scans");
     let candidate = candidates
@@ -148,7 +283,7 @@ fn counts_script_setup_define_props_and_define_emits_once_per_file() {
         (
             "src/Card.vue",
             r#"
-<template><p>{{ user.name }}</p></template>
+<template><p v-pre>User</p></template>
 <script setup lang="ts">
 import type { User } from "./types";
 defineProps<{ user: User }>();
@@ -326,7 +461,7 @@ fn reports_malformed_vue_files_without_counting_partial_usage() {
 }
 
 #[test]
-fn rewrites_vue_script_specifiers_without_touching_template_or_style() {
+fn rewrites_vue_script_specifiers_without_touching_template() {
     let root = write_project(&[
         ("tsconfig.json", r#"{"include":["src"]}"#),
         ("src/types.ts", user_type()),
@@ -340,7 +475,7 @@ fn rewrites_vue_script_specifiers_without_touching_template_or_style() {
         ),
         (
             "src/Card.vue",
-            "<template><p>{{ user.name }}</p></template>\n<script setup lang=\"ts\">\nimport type { User } from \"./types\";\ndefineProps<{ user: User }>();\n</script>\n<style>.user { color: User; }</style>\n",
+            "<template><p v-pre>User</p></template>\n<script setup lang=\"ts\">\nimport type { User } from \"./types\";\ndefineProps<{ user: User }>();\n</script>\n",
         ),
     ]);
     let before = fs::read(root.path().join("src/types.ts")).unwrap();
@@ -372,11 +507,7 @@ fn rewrites_vue_script_specifiers_without_touching_template_or_style() {
         .expect("rewrites vue specifier");
     let vue = changes.get("src/Card.vue").expect("vue edit");
     assert!(
-        vue.contains("<template><p>{{ user.name }}</p></template>\n"),
-        "{vue}"
-    );
-    assert!(
-        vue.contains("<style>.user { color: User; }</style>\n"),
+        vue.contains("<template><p v-pre>User</p></template>\n"),
         "{vue}"
     );
     assert!(
@@ -406,7 +537,7 @@ fn rewrites_multiline_imports_in_both_script_blocks() {
         ),
         (
             "src/Card.vue",
-            "<script lang=\"ts\">\nimport type {\n  User,\n} from \"./types\";\n</script>\n<script setup lang=\"ts\">\ndefineProps<{ user: User }>();\n</script>\n<template><User /></template>\n",
+            "<script lang=\"ts\">\nimport type {\n  User,\n} from \"./types\";\n</script>\n<script setup lang=\"ts\">\ndefineProps<{ user: User }>();\n</script>\n<template><p v-pre>User</p></template>\n",
         ),
     ]);
     let candidates = scan_tsconfig(&root.path().join("tsconfig.json")).unwrap();
@@ -425,7 +556,10 @@ fn rewrites_multiline_imports_in_both_script_blocks() {
     }
     let changes = plan_extraction_rewrite(std::slice::from_ref(&user), &sources).unwrap();
     let vue = changes.get("src/Card.vue").unwrap();
-    assert!(vue.contains("<template><User /></template>\n"), "{vue}");
+    assert!(
+        vue.contains("<template><p v-pre>User</p></template>\n"),
+        "{vue}"
+    );
     assert!(vue.contains("import type {\n  User,\n} from "), "{vue}");
     assert!(!vue.contains("\"./types\""), "{vue}");
 }

@@ -18,7 +18,7 @@ const summaries = [];
 function run(dir, executable, args, label) {
   const output = spawnSync(executable, args, { cwd: dir, env, encoding: 'utf8', timeout: 240_000, maxBuffer: 32 * 1024 * 1024 });
   const result = { label, cwd: dir, command: executable, args, status: output.status, output: `${output.stdout ?? ''}${output.stderr ?? ''}`.trim() };
-  if (output.error) result.error = output.error.message;
+  if (output.error) { result.error = output.error.message; result.status = null; }
   console.log(`${label}: ${result.status === 0 ? 'PASS' : 'FAIL'}${result.error ? ` (${result.error})` : ''}`);
   return result;
 }
@@ -93,7 +93,7 @@ function verifyVue3Scan(dir, args, summary, step) {
   assert.equal(summary.candidates, 2);
   assert(summary.candidateDetails.some(c => c.symbol === 'Person' && c.referrers === 2 && c.vue.includes('src/Card.vue')));
   assert(summary.candidateDetails.some(c => c.symbol === 'Order' && c.blockers.length));
-  // Known gap: vue-tsc sees this template-only type import but scan does not.
+  // vue-tsc sees this template-only type import; scan must report it as unresolved.
   const hidden = path.join(dir, 'src/Hidden.vue');
   fs.copyFileSync(path.join(dir, 'reproductions/Hidden.vue'), hidden);
   must(step(compile(dir, 'vue-tsc')));
@@ -101,7 +101,7 @@ function verifyVue3Scan(dir, args, summary, step) {
   const hiddenPerson = hiddenScan.candidates.find(candidate => candidate.symbolName === 'Person');
   assert(hiddenPerson && hiddenPerson.referrerCount === 2);
   assert(!hiddenPerson.readonlyReferrers?.some(referrer => referrer.path === 'src/Hidden.vue'));
-  assert(!hiddenScan.analysisLimitations?.length);
+  assert(hiddenScan.analysisLimitations?.some(l => l.path === 'src/Hidden.vue' && l.reason === 'unresolvedVueSfc'));
   const modelPath = path.join(dir, 'src/feature/model.ts');
   const model = fs.readFileSync(modelPath, 'utf8');
   fs.writeFileSync(modelPath, 'export interface Person { other: string }\n');
@@ -110,7 +110,7 @@ function verifyVue3Scan(dir, args, summary, step) {
   assert(brokenTemplate.output.includes('src/Hidden.vue') && brokenTemplate.output.includes("Property 'name'"));
   fs.writeFileSync(modelPath, model);
   fs.unlinkSync(hidden);
-  summary.notes.push('Known gap: TypeScript template-only import is typechecked by vue-tsc but omitted from scan referrers.');
+  summary.notes.push('TypeScript template-only import is typechecked by vue-tsc and reported as unresolved.');
   const blocked = path.join(dir, 'src/Blocked.vue');
   fs.writeFileSync(blocked, "<template>{{ (/** @type {import('./feature/model').Person} */ ({})).name }}</template><script>export default {}</script>\n");
   const blockedScan = json(step(run(dir, binary, args, 'scan with unsafe component')));
@@ -211,8 +211,16 @@ for (const name of names) {
       assert.equal(summary.candidates, 1);
       assert(summary.candidateDetails.some(candidate => candidate.symbol === 'Person' && candidate.referrers === 2 && candidate.vue.includes(vuePath)));
     }
-    if (name === 'nuxt3') assert(summary.limitations.some(limitation => limitation.path === 'app.vue'));
-    else assert.equal(summary.limitations.length, 0, 'unexpected global analysis limitation');
+    const expectedLimitations = {
+      vue3: ['src/App.vue', 'src/Card.vue', 'src/OrderCard.vue'],
+      nuxt3: ['app.vue', 'pages/index.vue'],
+      'nuxt3-pages': ['pages/index.vue'],
+      vue27: ['src/Card.vue'],
+      nuxt2: ['pages/index.vue'],
+    };
+    assert.deepEqual(summary.limitations.map(l => l.path), expectedLimitations[name], 'unexpected global analysis limitations');
+    assert(summary.limitations.every(l => l.reason === 'unresolvedVueSfc'));
+    assert(summary.limitations.every(l => l.path === 'app.vue' || (l.message.includes('template') && !l.message.includes('style'))), 'unexpected limitation cause');
     const second = step(run(dir, binary, args, 'repeat scan'));
     assert.equal(second.output, scan.output, 'scan output is not deterministic');
     const explain = json(step(run(dir, binary, [...args, '--explain'], 'scan --explain')));
@@ -232,17 +240,16 @@ for (const name of names) {
     const symbol = 'Person';
     const reviewPath = path.join(dir, 'plan.md');
     fs.writeFileSync(reviewPath, select(planData, fs.readFileSync(reviewPath, 'utf8'), symbol));
-    if (name === 'vue3') verifyCompilerRollback(dir, step);
+    if (name === 'vue3' && !summary.limitations.length) verifyCompilerRollback(dir, step);
     const before = snapshots(dir);
     const dry = step(run(dir, binary, ['apply', '--plan', 'plan.json', '--markdown', 'plan.md', '--dry-run'], 'reviewed dry-run'));
     assert.deepEqual(snapshots(dir), before, 'dry-run did not restore files');
     if (summary.limitations.length) {
-      assert.equal(name, 'nuxt3', 'unexpected project-wide limitation');
-      assert(summary.limitations.some(limitation => limitation.path === 'app.vue'));
       assert.notEqual(dry.status, 0, 'unresolved component must block apply');
-      assert(dry.output.includes('app.vue'));
+      assert(summary.limitations.every(limitation => dry.output.includes(limitation.path)));
       const blockedApply = step(run(dir, binary, ['apply', '--plan', 'plan.json', '--markdown', 'plan.md'], 'reviewed apply with limitation'));
       assert.notEqual(blockedApply.status, 0, 'unresolved component must block actual apply');
+      assert(summary.limitations.every(limitation => blockedApply.output.includes(limitation.path)));
       assert.deepEqual(snapshots(dir), before, 'blocked apply changed files');
       summary.classification = 'UNSUPPORTED'; summary.notes.push('Unresolved Vue component blocks all moves by design.'); continue;
     }

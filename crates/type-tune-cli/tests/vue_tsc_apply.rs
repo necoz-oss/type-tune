@@ -12,7 +12,7 @@ use std::{
 };
 
 const CARD: &str = r#"<template>
-  <div>{{ user.id }}</div>
+  <div v-pre>User</div>
 </template>
 
 <script setup lang="ts">
@@ -31,6 +31,120 @@ div {
 "#;
 
 const STATIC_JS_COMPONENT: &str = "<template>\r\n<div v-pre class=\"card\"><!-- static text --><p title=\"Greeting\">Hello World!</p></div>\r\n</template>\r\n<script>export default { name: 'Plain' }</script>\r\n";
+
+#[test]
+#[ignore = "requires the pinned vue and vue-tsc devDependencies"]
+fn typescript_style_inline_import_is_reported_as_unresolved() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = RealFixture {
+        root: temp.path().to_path_buf(),
+    };
+    fixture.write("tsconfig.json", r#"{"compilerOptions":{"strict":true,"noEmit":true,"target":"ESNext","module":"ESNext","moduleResolution":"Bundler","skipLibCheck":true},"include":["src/**/*.ts","src/**/*.vue"]}"#);
+    fixture.write("src/model.ts", "export interface User { id: string }\n");
+    fixture.write(
+        "src/one.ts",
+        "import type { User } from './model'; export type One = User;\n",
+    );
+    fixture.write(
+        "src/two.ts",
+        "import type { User } from './model'; export type Two = User;\n",
+    );
+    fixture.write("src/Hidden.vue", "<script setup lang=\"ts\">const label = 1;</script><template><p v-pre>Card</p></template><style>p { color: v-bind(\"({} as import('./model').User).id\"); }</style>");
+    link_repository_modules(&repo, &fixture.root);
+    let initial = run_vue_tsc(&fixture.root);
+    assert!(initial.status.success(), "{}", output_text(&initial));
+    fixture.write("src/model.ts", "export interface User { other: string }\n");
+    let broken = run_vue_tsc(&fixture.root);
+    assert!(
+        !broken.status.success() && output_text(&broken).contains("Property 'id'"),
+        "{}",
+        output_text(&broken)
+    );
+    fixture.write("src/model.ts", "export interface User { id: string }\n");
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "1",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(json["analysisLimitations"][0]["path"], "src/Hidden.vue");
+    assert!(
+        json["analysisLimitations"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("style")
+    );
+    let user = json["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["symbolName"] == "User")
+        .unwrap();
+    assert_eq!(user["analysisLimitations"], json["analysisLimitations"]);
+}
+
+#[test]
+#[ignore = "requires the pinned vue and vue-tsc devDependencies"]
+fn typescript_template_inline_import_is_reported_as_unresolved() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = RealFixture {
+        root: temp.path().to_path_buf(),
+    };
+    fixture.write("tsconfig.json", r#"{"compilerOptions":{"strict":true,"noEmit":true,"target":"ESNext","module":"ESNext","moduleResolution":"Bundler","skipLibCheck":true},"include":["src/**/*.ts","src/**/*.vue"]}"#);
+    fixture.write("src/model.ts", "export interface User { id: string }\n");
+    fixture.write(
+        "src/one.ts",
+        "import type { User } from './model'; export type One = User;\n",
+    );
+    fixture.write(
+        "src/two.ts",
+        "import type { User } from './model'; export type Two = User;\n",
+    );
+    fixture.write("src/Hidden.vue", "<script setup lang=\"ts\">const label = 1;</script><template><p>{{ ({} as import('./model').User).id }}</p></template>");
+    link_repository_modules(&repo, &fixture.root);
+    let initial = run_vue_tsc(&fixture.root);
+    assert!(initial.status.success(), "{}", output_text(&initial));
+    fixture.write("src/model.ts", "export interface User { other: string }\n");
+    let broken = run_vue_tsc(&fixture.root);
+    assert!(
+        !broken.status.success() && output_text(&broken).contains("Property 'id'"),
+        "{}",
+        output_text(&broken)
+    );
+    fixture.write("src/model.ts", "export interface User { id: string }\n");
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "1",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(json["analysisLimitations"][0]["path"], "src/Hidden.vue");
+    let user = json["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["symbolName"] == "User")
+        .unwrap();
+    assert_eq!(user["analysisLimitations"], json["analysisLimitations"]);
+}
 
 #[test]
 #[ignore = "requires the pinned vue and vue-tsc devDependencies; run cargo test --test vue_tsc_apply -- --ignored"]
@@ -250,7 +364,7 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
     );
     fixture.write(
         "src/alpha/A.vue",
-        "<script setup lang=\"ts\">\nimport type { A } from \"./a\";\ndefineProps<{ item: A }>();\n</script>\n<template><p>A</p></template>\n",
+        "<script setup lang=\"ts\">\nimport type { A } from \"./a\";\ndefineProps<{ item: A }>();\n</script>\n<template><p v-pre>A</p></template>\n",
     );
     fixture.write("src/beta/b.ts", "export interface B { id: string }\n");
     fixture.write(
@@ -259,7 +373,7 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
     );
     fixture.write(
         "src/beta/B.vue",
-        "<script setup lang=\"ts\">\nimport type { B } from \"./b\";\ndefineProps<{ item: B }>();\n</script>\n<template><p>B</p></template>\n",
+        "<script setup lang=\"ts\">\nimport type { B } from \"./b\";\ndefineProps<{ item: B }>();\n</script>\n<template><p v-pre>B</p></template>\n",
     );
     fixture.write("src/Plain.vue", STATIC_JS_COMPONENT);
     link_repository_modules(&repo, &fixture.root);
@@ -803,7 +917,10 @@ fn vue_compiler_validation_isolates_build_info_on_success_and_failure() {
 
     let broken = artifact_fixture(options, true);
     broken.write("src/Plain.vue", STATIC_JS_COMPONENT);
-    broken.write("src/Card.vue", &CARD.replace("user.id", "user.missing"));
+    broken.write(
+        "src/Card.vue",
+        &CARD.replace("defineProps<{", "const invalid: string = 1;\ndefineProps<{"),
+    );
     let tsc = validate_artifact_fixture(&broken, false);
     assert!(tsc.status.success(), "{}", output_text(&tsc));
     approve_artifact_fixture(&broken);
