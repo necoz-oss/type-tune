@@ -45,6 +45,34 @@ binding coverage, including custom delimiters, directives, components, aliases a
 reject cases where that evidence is unavailable. Merely assuming default compiler options for a
 fixture would not establish this contract for arbitrary projects.
 
+## Proposed acceptance contract and unresolved configuration boundary
+
+For a future minimal implementation, a template can be considered independent of additional
+TypeScript module references only after both the effective template semantics and complete
+expression coverage have been established. A parser accepting a string does not establish either.
+Each accepted interpolation would need an AST consisting solely of a non-computed member chain
+rooted in a value binding exposed by an analyzed TypeScript `<script setup>` block. The binding
+must be resolved by scope, not a textual name match. The script's import dependencies must already
+be represented in referrer analysis. Traditional Options API exposure, local template aliases,
+globals and framework-provided bindings need separate proof and remain unsupported. Any type
+assertion, type query, inline `import()` or other expression outside the known AST shape remains
+unresolved; aliases and barrels do not make inline type imports safe to ignore.
+
+The effective Vue version, delimiters, preprocessing, directives and transforms also need to be
+known. Neither absence of a familiar config filename nor a project declaration that defaults are
+used proves that a custom build pipeline or plugin cannot alter the compiler inputs. A future
+configuration boundary could be a deliberately constrained build integration that supplies
+verifiable compiler inputs and ties them to scan and apply freshness, but its trust model and
+cross-platform distribution have not been established. An option that simply promises default
+semantics would move the dependency-completeness decision to the caller and is not sufficient.
+
+The real compiler regression `custom_delimiters_change_template_text_into_type_expression`
+demonstrates the concrete problem: the same `<p>` text containing an inline type import compiles
+as static text with default delimiters and as an interpolation with `[[` and `]]`. The reviewed
+selection regression also verifies explicit limitations, deterministic scan output, and unchanged
+snapshots for unsupported expressions, directives, external and preprocessed templates, and CSS
+`v-bind()`. These are safety tests, not evidence that the requested positive subset works.
+
 ## Baseline and remaining work
 
 On Linux with Node 26.14.0 and npm 11.21.3, the unchanged six-fixture matrix completed with all
@@ -54,7 +82,8 @@ boundaries. All baseline compiler/build steps passed. The five scannable fixture
 dry-run and apply and preserved snapshots; no post-apply build was possible. PR #47 and PR #48
 classifications and pinned framework versions are recorded in [the compatibility evidence](../compatibility/vue-nuxt.md).
 
-The outcome classification test, `pnpm check`, and all 11 ignored `vue_tsc_apply` tests passed in
-this investigation. Windows compiler validation and CI were not run locally. The JSON report was
+The outcome classification test, `pnpm check`, and all 12 ignored `vue_tsc_apply` tests passed in
+this investigation. Windows compiler validation passed on the prior PR commit; CI for subsequent
+commits must be checked separately. The JSON report was
 written to `/tmp/type-tune-framework-results.json` for this run and is not a repository artifact.
 No performance measurements of a proposed analyzer or successful dynamic-template move exist yet.
