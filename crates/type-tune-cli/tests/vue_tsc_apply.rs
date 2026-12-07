@@ -33,6 +33,37 @@ div {
 const STATIC_JS_COMPONENT: &str = "<template>\r\n<div v-pre class=\"card\"><!-- static text --><p title=\"Greeting\">Hello World!</p></div>\r\n</template>\r\n<script>export default { name: 'Plain' }</script>\r\n";
 
 #[test]
+#[ignore = "requires the pinned Vue compiler devDependency"]
+fn custom_delimiters_change_template_text_into_type_expression() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let result = Command::new("node")
+        .current_dir(repo)
+        .args([
+            "-e",
+            r#"
+const { compileTemplate } = require('vue/compiler-sfc');
+const source = "<p>[[ ({} as import('./model').Person).name ]]</p>";
+function compile(compilerOptions) {
+  const result = compileTemplate({ source, filename: 'Card.vue', id: 'card', compilerOptions });
+  if (result.errors.length) throw new Error(JSON.stringify(result.errors));
+  return result.code;
+}
+const standard = compile({});
+const custom = compile({ delimiters: ['[[', ']]'] });
+if (standard.includes('_toDisplayString(') || !custom.includes('_toDisplayString(({} as import(')) {
+  throw new Error('compiler did not distinguish text from a custom-delimiter type expression');
+}
+"#,
+        ])
+        .output()
+        .expect("runs Vue compiler");
+    assert!(result.status.success(), "{}", output_text(&result));
+}
+
+#[test]
 #[ignore = "requires the pinned vue and vue-tsc devDependencies"]
 fn typescript_style_inline_import_is_reported_as_unresolved() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

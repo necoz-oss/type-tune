@@ -411,6 +411,112 @@ fn approved_namespace_import_is_rejected_without_writes() {
 }
 
 #[test]
+fn unsupported_template_forms_block_partial_apply_deterministically() {
+    let cases = [
+        (
+            "relative import",
+            "<template><p>{{ ({} as import('./alpha/a').A).id }}</p></template>",
+        ),
+        (
+            "alias import",
+            "<template><p>{{ ({} as import('@/alpha/a').A).id }}</p></template>",
+        ),
+        (
+            "barrel import",
+            "<template><p>{{ ({} as import('./alpha').A).id }}</p></template>",
+        ),
+        (
+            "unknown binding",
+            "<template><p>{{ missing.name }}</p></template>",
+        ),
+        (
+            "computed member",
+            "<template><p>{{ person[key] }}</p></template>",
+        ),
+        ("call", "<template><p>{{ person.name() }}</p></template>"),
+        (
+            "assertion",
+            "<template><p>{{ (person as A).id }}</p></template>",
+        ),
+        (
+            "custom delimiters",
+            "<template><p>[[ ({} as import('./alpha/a').A).id ]]</p></template>",
+        ),
+        (
+            "directive",
+            "<template><p v-custom=\"person\">Text</p></template>",
+        ),
+        ("external", "<template src=\"./external.html\"></template>"),
+        (
+            "preprocessed",
+            "<template lang=\"pug\">p {{ person.name }}</template>",
+        ),
+        (
+            "style",
+            "<style>p { color: v-bind(\"({} as import('./alpha/a').A).id\"); }</style>",
+        ),
+    ];
+    for (name, content) in cases {
+        let fixture = Fixture::pair();
+        fixture.write(
+            "src/Hidden.vue",
+            &format!(
+                "<script setup lang=\"ts\">const person = {{ name: 'Ada' }};</script>{content}"
+            ),
+        );
+        let args = [
+            "scan",
+            "--project",
+            "tsconfig.json",
+            "--format",
+            "json",
+            "--min-referrers",
+            "2",
+        ];
+        let scan = fixture.run(&args);
+        assert!(scan.status.success(), "{name}: {}", output_text(&scan));
+        let repeat = fixture.run(&args);
+        assert_eq!(scan.stdout, repeat.stdout, "{name}");
+        let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+        let limitations = json["analysisLimitations"].as_array().unwrap();
+        assert!(
+            limitations
+                .iter()
+                .any(|entry| entry["path"] == "src/Hidden.vue"
+                    && entry["reason"] == "unresolvedVueSfc"),
+            "{name}: {json}"
+        );
+        let candidate = json["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["symbolName"] == "A")
+            .unwrap();
+        assert_eq!(
+            candidate["analysisLimitations"], json["analysisLimitations"],
+            "{name}"
+        );
+        plan(&fixture);
+        set_json_status(&fixture, &[("A", "apply")]);
+        let before = snapshot(&fixture.0);
+        for dry in [false, true] {
+            let mut args = vec!["apply", "--plan", "plan.json", "--accept-unreviewed"];
+            if dry {
+                args.push("--dry-run");
+            }
+            let apply = fixture.run(&args);
+            assert!(!apply.status.success(), "{name}: {}", output_text(&apply));
+            assert!(
+                output_text(&apply).contains("src/Hidden.vue"),
+                "{name}: {}",
+                output_text(&apply)
+            );
+            assert_unchanged(&fixture, &before);
+        }
+    }
+}
+
+#[test]
 fn unresolved_vue_component_still_rejects_every_approved_move() {
     let fixture = Fixture::pair();
     fixture.write(
