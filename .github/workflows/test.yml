@@ -19,6 +19,8 @@ jobs:
       - run: cargo test -p type-tune-core compiler_project_argument
       - run: cargo test -p type-tune-core export_tests
       - run: cargo test -p type-tune-core recognizes_only_provably_static_template_markup
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - run: cargo test --test vue_tsc_apply verifies_the_real_isolated_vue_analysis_profile -- --ignored
       - run: cargo build -p type-tune
       - run: node scripts/windows-compiler-validation.mjs
 

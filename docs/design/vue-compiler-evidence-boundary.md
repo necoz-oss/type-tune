@@ -1,8 +1,44 @@
 # Vue compiler evidence: outstanding trust boundary
 
-Status: investigation and regression coverage only. Type Tune does not currently produce or
-verify compiler evidence, and no project can be classified as having verified Vue compiler
-semantics. The existing `unresolvedVueSfc` restriction remains in force.
+Status: partial implementation. Type Tune can verify a constrained **analysis profile** but does
+not verify any project's effective build semantics. The existing `unresolvedVueSfc` restriction
+remains in force, and issue #51 is only partially addressed.
+
+## Verifying the analysis profile
+
+Run `type-tune verify-vue-compiler --compiler <path>` with the
+`@vue/compiler-dom` 3.5.45 `dist/compiler-dom.global.prod.js` artifact from the published npm
+package. The verifier accepts exactly SHA-256
+`658d5b54498be5e13b6c4b59231834afe6458a52c7b64797bcaa60a85e00e4e6`;
+the digest pins the compiler and its bundled compiler-core implementation. Any other version,
+build or modified artifact is unsupported, even if it is functionally equivalent. The version
+is associated with that pinned artifact; the verifier does not infer a version from a
+project-owned package manifest.
+
+The command requires a trusted Node.js 22 or later on PATH. It reads and hashes the supplied
+artifact on each invocation, then feeds the verified bytes to one isolated Node process with an
+empty temporary working directory and an environment retaining only PATH and, on Windows,
+SystemRoot. A fixed probe compiles the same
+template with explicitly supplied default and custom delimiters, `function` mode, and the
+`typescript` expression plugin, and checks that custom delimiters turn the inline import into
+an expression while default delimiters do not. It does not load project configuration, project
+plugins, or the project-local Vue package by module resolution. The process has a ten-second
+deadline. Node, the operating system, and the Type Tune executable are trusted; this is not a
+sandbox for a hostile Node runtime. No persistent report is consumed as input and no successful
+result is cached. Supplying changed bytes on a later invocation therefore forces a new rejection.
+
+The deterministic JSON report includes the pinned identity, version, digest, profile, options,
+provenance, status, reason, and `effectiveProjectSemantics: "unverified"`. The metadata names
+the expected profile even on failure; only `status: "verified"` means the artifact passed the
+probe. Exit status is zero only for verified results. This proves just the pinned artifact and
+the particular behavior tested under Type Tune's controlled options. It does not establish a
+general guarantee about compiler behavior, template dependency completeness, or any production
+build. No report is used by scan, plan, or apply, and no report can authorize a move. A future
+consumer must re-run the verifier, not trust a saved JSON result.
+
+TypeScript-only workflows do not invoke this command or need Node for scanning. Issue #52 must
+independently establish effective project semantics and complete expression and binding analysis
+before it can safely relax dynamic-template limitations.
 
 ## Separation of responsibilities
 

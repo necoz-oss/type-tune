@@ -29,10 +29,35 @@ fn main() -> ExitCode {
         Some("review") => review::run_review(),
         Some("apply") => commands::run_apply(),
         Some("extract") => commands::run_extract(),
+        Some("verify-vue-compiler") => verify_vue_compiler(),
         Some(command) => {
             eprintln!("Unknown command: {command}");
             print_help();
             ExitCode::from(2)
         }
+    }
+}
+
+fn verify_vue_compiler() -> ExitCode {
+    let args = std::env::args().skip(2).collect::<Vec<_>>();
+    if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
+        println!("Usage: type-tune verify-vue-compiler --compiler <compiler-dom.global.prod.js>");
+        return ExitCode::SUCCESS;
+    }
+    if args.len() != 2 || args[0] != "--compiler" {
+        eprintln!("Usage: type-tune verify-vue-compiler --compiler <compiler-dom.global.prod.js>");
+        return ExitCode::from(2);
+    }
+    let report = type_tune_core::vue_compiler_profile::verify_vue_compiler_profile(
+        std::path::Path::new(&args[1]),
+    );
+    println!(
+        "{}",
+        serde_json::to_string(&report).expect("serializes profile report")
+    );
+    if report.status == "verified" {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
