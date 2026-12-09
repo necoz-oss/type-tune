@@ -33,6 +33,56 @@ div {
 const STATIC_JS_COMPONENT: &str = "<template>\r\n<div v-pre class=\"card\"><!-- static text --><p title=\"Greeting\">Hello World!</p></div>\r\n</template>\r\n<script>export default { name: 'Plain' }</script>\r\n";
 
 #[test]
+#[ignore = "requires Node.js and the pinned Vue compiler devDependency"]
+fn verifies_the_real_isolated_vue_analysis_profile() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let resolve = Command::new("node").current_dir(&repo).args([
+        "-p",
+        "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('@vue/compiler-sfc',{paths:[require.resolve('vue/compiler-sfc')]})]})",
+    ]).output().unwrap();
+    assert!(resolve.status.success(), "{}", output_text(&resolve));
+    let artifact = String::from_utf8(resolve.stdout).unwrap().trim().to_owned();
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("vite.config.js"),
+        "throw Error('must not execute')",
+    )
+    .unwrap();
+    let run = |path: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_type-tune"))
+            .current_dir(temp.path())
+            .arg("verify-vue-compiler")
+            .arg("--compiler")
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    let selected = temp.path().join("compiler.js");
+    fs::copy(&artifact, &selected).unwrap();
+    let first = run(&selected);
+    let second = run(&selected);
+    assert!(first.status.success(), "{}", output_text(&first));
+    assert_eq!(first.stdout, second.stdout);
+    let result: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["version"], "3.5.45");
+    assert_eq!(result["delimiters"], serde_json::json!(["{{", "}}"]));
+    assert_eq!(result["effectiveProjectSemantics"], "unverified");
+    let mut bytes = fs::read(&selected).unwrap();
+    bytes.push(b' ');
+    fs::write(&selected, bytes).unwrap();
+    let rejected = run(&selected);
+    assert!(!rejected.status.success());
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(rejected["status"], "unsupported");
+    assert_eq!(rejected["effectiveProjectSemantics"], "unverified");
+    assert!(!temp.path().join("config-executed").exists());
+}
+
+#[test]
 #[ignore = "requires the pinned Vue compiler devDependency"]
 fn custom_delimiters_change_template_text_into_type_expression() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -517,6 +517,62 @@ fn unsupported_template_forms_block_partial_apply_deterministically() {
 }
 
 #[test]
+fn self_declared_compiler_evidence_cannot_bypass_unresolved_templates() {
+    let fixture = Fixture::pair();
+    fixture.write(
+        "src/Hidden.vue",
+        "<template><p>[[ ({} as import('./alpha/a').A).id ]]</p></template>",
+    );
+    // Neither a project-owned declaration nor executable build configuration establishes what
+    // compiler actually runs. Scan and plan must not execute this configuration.
+    fixture.write(
+        "vue-compiler-evidence.json",
+        r#"{"status":"verified","compiler":"@vue/compiler-sfc","version":"3.5.45","delimiters":["{{","}}"],"transforms":[]}"#,
+    );
+    fixture.write(
+        "vite.config.js",
+        "require('node:fs').writeFileSync('config-executed', 'unsafe'); throw Error('executed');",
+    );
+    let args = [
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ];
+    let first = fixture.run(&args);
+    let second = fixture.run(&args);
+    assert!(first.status.success(), "{}", output_text(&first));
+    assert_eq!(first.stdout, second.stdout);
+    let scan: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert!(
+        scan["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["path"] == "src/Hidden.vue" && entry["reason"] == "unresolvedVueSfc"
+            })
+    );
+    plan(&fixture);
+    set_json_status(&fixture, &[("A", "apply")]);
+    let before = snapshot(&fixture.0);
+    for dry_run in [false, true] {
+        let mut args = vec!["apply", "--plan", "plan.json", "--accept-unreviewed"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        let result = fixture.run(&args);
+        assert!(!result.status.success(), "{}", output_text(&result));
+        assert!(output_text(&result).contains("src/Hidden.vue"));
+        assert_unchanged(&fixture, &before);
+    }
+    assert!(!fixture.0.join("config-executed").exists());
+}
+
+#[test]
 fn unresolved_vue_component_still_rejects_every_approved_move() {
     let fixture = Fixture::pair();
     fixture.write(
