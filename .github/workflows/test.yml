@@ -21,6 +21,7 @@ jobs:
       - run: cargo test -p type-tune-core recognizes_only_provably_static_template_markup
       - run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - run: cargo test --test vue_tsc_apply verifies_the_real_isolated_vue_analysis_profile -- --ignored
+      - run: cargo test --test compiler_resolution_bridge -- --ignored --nocapture
       - run: cargo build -p type-tune
       - run: node scripts/windows-compiler-validation.mjs
 
@@ -74,6 +75,9 @@ jobs:
         run: |
           npm ci --ignore-scripts --prefix tests/compiler-versions
           cargo test --test compiler_versions -- --ignored --nocapture
+
+      - name: Test compiler resolution bridge and plan safety
+        run: cargo test --test compiler_resolution_bridge -- --ignored --nocapture
 
       - name: Compare tsconfig package exports with TypeScript
         run: cargo test -p type-tune-core typescript_package_exports_matrix -- --ignored --nocapture

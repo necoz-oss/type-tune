@@ -355,7 +355,7 @@ fn discover_explicit_package_sources(
     ))
 }
 
-fn configured_source_paths(
+pub(super) fn configured_source_paths(
     root: &Path,
     discovered: &[std::path::PathBuf],
     config: &crate::config::ProjectConfig,

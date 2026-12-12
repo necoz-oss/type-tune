@@ -7,6 +7,13 @@ export const cliOptionSections: CliOptionSection[] = [
     options: [
       {
         command: "shared",
+        name: "--resolution-mode",
+        value: "<native|compiler-bridge>",
+        defaultValue: "native",
+        description: "Use native Rust resolution or opt in to guarded TypeScript compiler evidence.",
+      },
+      {
+        command: "shared",
         name: "--project",
         value: "<path>",
         defaultValue: "tsconfig.json",
@@ -136,6 +143,13 @@ export const cliOptionSections: CliOptionSection[] = [
     options: [
       {
         command: "apply",
+        name: "--resolution-mode",
+        value: "<native|compiler-bridge>",
+        defaultValue: "the recorded plan mode",
+        description: "If supplied, the mode must match the one recorded in the plan.",
+      },
+      {
+        command: "apply",
         name: "--plan",
         value: "<path>",
         defaultValue: "required",
@@ -167,6 +181,13 @@ export const cliOptionSections: CliOptionSection[] = [
     id: "extract-options",
     title: "extract options",
     options: [
+      {
+        command: "extract",
+        name: "--resolution-mode",
+        value: "<native|compiler-bridge>",
+        defaultValue: "native",
+        description: "Use native Rust resolution or require guarded TypeScript compiler evidence before extracting.",
+      },
       {
         command: "extract",
         name: "<symbol>",

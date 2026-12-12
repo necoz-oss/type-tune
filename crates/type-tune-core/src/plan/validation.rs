@@ -11,7 +11,7 @@ use crate::{
     path::{validate_project_relative_typescript_path, visit_candidate_paths},
 };
 
-use super::{PlanFile, create_source_fingerprint};
+use super::{PlanFile, plan_source_fingerprint, resolution_contract};
 
 /// Parses and validates a serialized plan file.
 ///
@@ -21,12 +21,13 @@ use super::{PlanFile, create_source_fingerprint};
 pub fn read_plan_json(content: &str) -> Result<PlanFile> {
     let plan: PlanFile = serde_json::from_str(content)
         .map_err(|error| TypeTuneError::new(format!("Could not parse plan JSON: {error}")))?;
-    if plan.version != 1 {
+    if !matches!((plan.version, &plan.resolution), (1, None) | (2, Some(_))) {
         return Err(TypeTuneError::new(format!(
-            "Unsupported plan version {}. Expected 1.",
+            "Unsupported or ambiguous plan version or resolver metadata (version {}). Regenerate the plan.",
             plan.version
         )));
     }
+    resolution_contract(plan.resolution.as_ref())?;
     if plan
         .entries
         .iter()
@@ -83,6 +84,7 @@ pub fn validate_plan_candidate_path_boundaries(
 ///
 /// Returns an error for missing sources or stale declarations.
 pub fn validate_plan_freshness(plan: &PlanFile, sources: &BTreeMap<String, String>) -> Result<()> {
+    let contract = resolution_contract(plan.resolution.as_ref())?;
     for entry in &plan.entries {
         let source = sources.get(&entry.candidate.source_path).ok_or_else(|| {
             TypeTuneError::new(format!(
@@ -90,7 +92,7 @@ pub fn validate_plan_freshness(plan: &PlanFile, sources: &BTreeMap<String, Strin
                 entry.candidate.source_path
             ))
         })?;
-        let fingerprint = create_source_fingerprint(&entry.candidate, source)?;
+        let fingerprint = plan_source_fingerprint(&entry.candidate, source, contract.as_deref())?;
         if fingerprint != entry.source_fingerprint {
             return Err(TypeTuneError::new(format!(
                 "Stale plan entry for candidate {} ({}). Regenerate the plan before applying.",

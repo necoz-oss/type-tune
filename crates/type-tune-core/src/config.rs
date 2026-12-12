@@ -114,6 +114,14 @@ pub fn add_package_module_aliases_for_sources(
     config: &mut ProjectConfig,
     source_paths: &[PathBuf],
 ) -> Result<()> {
+    add_package_aliases(config, source_paths, false)
+}
+
+pub(crate) fn add_package_aliases(
+    config: &mut ProjectConfig,
+    source_paths: &[PathBuf],
+    guard_metadata: bool,
+) -> Result<()> {
     let scopes = source_paths
         .iter()
         .filter_map(|path| path.parent())
@@ -126,6 +134,7 @@ pub fn add_package_module_aliases_for_sources(
             &config.custom_conditions,
             config.package_require_condition,
             config.package_node_condition,
+            guard_metadata,
         )?;
         let aliases = normalize_package_module_aliases(
             aliases,
@@ -148,10 +157,18 @@ pub fn add_package_module_aliases_for_sources(
 ///
 /// Returns an error when the configuration cannot be read or parsed.
 pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
+    load_project_config_inner(path, false)
+}
+
+pub(crate) fn load_bridge_project_config(path: &Path) -> Result<ProjectConfig> {
+    load_project_config_inner(path, true)
+}
+
+fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig> {
     let tsconfig_path = path.canonicalize().map_err(|error| {
         TypeTuneError::new(format!("Could not resolve {}: {error}", path.display()))
     })?;
-    let config = load_extending_config(&tsconfig_path, &mut BTreeSet::new(), true)?;
+    let config = load_extending_config(&tsconfig_path, &mut BTreeSet::new(), true, bridge)?;
     let config_directory = tsconfig_path.parent().ok_or_else(|| {
         TypeTuneError::new(format!(
             "Could not determine tsconfig directory for {}.",
@@ -192,6 +209,7 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
         &custom_conditions,
         package_require_condition,
         package_node_condition,
+        bridge,
     )?;
     let package_module_aliases = normalize_package_module_aliases(
         package_module_aliases,
@@ -234,6 +252,26 @@ pub fn load_project_config(path: &Path) -> Result<ProjectConfig> {
         package_require_condition,
         package_node_condition,
     })
+}
+
+// A metadata alias must not turn a source file into a configuration read.
+fn read_package_json(path: &Path, guard_metadata: bool) -> std::io::Result<String> {
+    if !guard_metadata {
+        return std::fs::read_to_string(path);
+    }
+    let canonical = path.canonicalize()?;
+    if canonical
+        .extension()
+        .and_then(|extension| extension.to_str())
+        != Some("json")
+        || !canonical.is_file()
+    {
+        return Err(std::io::Error::other(format!(
+            "Refusing package metadata with an unsupported file identity: {}.",
+            path.display()
+        )));
+    }
+    std::fs::read_to_string(canonical)
 }
 
 fn project_root_for_config(config_directory: &Path, config: &LoadedConfig) -> Result<PathBuf> {
@@ -475,8 +513,8 @@ mod tests {
         )
         .expect("writes config");
 
-        let package_references =
-            load_package_module_aliases(&root, &[], false, false).expect("loads package aliases");
+        let package_references = load_package_module_aliases(&root, &[], false, false, false)
+            .expect("loads package aliases");
         assert!(
             package_references.contains_key("fixture-package/shared"),
             "unexpected references: {package_references:?}"
@@ -511,7 +549,7 @@ mod tests {
         )
         .expect("writes package metadata");
 
-        let common_js = load_package_module_aliases(&root, &[], true, true)
+        let common_js = load_package_module_aliases(&root, &[], true, true, false)
             .expect("loads CommonJS package aliases");
         assert_eq!(
             common_js.get("#shared"),
@@ -521,12 +559,12 @@ mod tests {
             common_js.get("#node-shared"),
             Some(&vec!["src/node.ts".into()])
         );
-        let esm = load_package_module_aliases(&root, &[], false, true)
+        let esm = load_package_module_aliases(&root, &[], false, true, false)
             .expect("loads ESM package aliases");
         assert_eq!(esm.get("#shared"), Some(&vec!["src/import.ts".into()]));
         assert_eq!(esm.get("#node-shared"), Some(&vec!["src/node.ts".into()]));
-        let non_node =
-            load_package_module_aliases(&root, &[], false, false).expect("loads bundler aliases");
+        let non_node = load_package_module_aliases(&root, &[], false, false, false)
+            .expect("loads bundler aliases");
         assert_eq!(
             non_node.get("#node-shared"),
             Some(&vec!["src/default.ts".into()])

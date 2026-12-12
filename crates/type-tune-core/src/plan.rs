@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
-    Result, TypeTuneError, destination::PlacementStyle, hash::sha256, model::Candidate,
-    parser::parse_type_declarations,
+    ResolutionMode, Result, TypeTuneError, destination::PlacementStyle, hash::sha256,
+    model::Candidate, parser::parse_type_declarations,
 };
 
 /// Effective native CLI options persisted in a plan file.
@@ -65,9 +65,43 @@ pub struct PlanEntry {
     pub ai_review: Option<crate::ai::AiReviewDecision>,
 }
 
-/// JSON plan format shared by native planning and applying.
+/// The recorded resolver and, for the bridge, the reviewed graph snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PlanResolution {
+    /// Native Rust analysis.
+    Native,
+    /// Guarded TypeScript compiler evidence.
+    CompilerBridge {
+        /// Digest of the source inventory, compiler inputs, and resolution edges.
+        #[serde(rename = "graphFingerprint")]
+        graph_fingerprint: String,
+    },
+}
+
+impl PlanResolution {
+    /// Returns the resolver selected by this analysis contract.
+    #[must_use]
+    pub const fn mode(&self) -> ResolutionMode {
+        match self {
+            Self::Native => ResolutionMode::Native,
+            Self::CompilerBridge { .. } => ResolutionMode::CompilerBridge,
+        }
+    }
+}
+
+fn deserialize_resolution<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<PlanResolution>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    PlanResolution::deserialize(deserializer).map(Some)
+}
+
+/// JSON plan format shared by planning and applying.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanFile {
     /// Plan format version.
     pub version: u8,
@@ -77,8 +111,25 @@ pub struct PlanFile {
     pub created_at: String,
     /// Effective options used to generate this plan.
     pub options: PlanOptions,
+    /// Resolver contract. This is absent only on historical version 1 plans.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_resolution",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolution: Option<PlanResolution>,
     /// Candidate entries in deterministic order.
     pub entries: Vec<PlanEntry>,
+}
+
+impl PlanFile {
+    /// Legacy version 1 plans use the historical native mode.
+    #[must_use]
+    pub fn resolution_mode(&self) -> ResolutionMode {
+        self.resolution
+            .as_ref()
+            .map_or(ResolutionMode::Native, PlanResolution::mode)
+    }
 }
 
 /// Builds a reviewable plan from candidates and their source contents.
@@ -92,6 +143,28 @@ pub fn build_plan(
     sources: &BTreeMap<String, String>,
     options: PlanOptions,
 ) -> Result<PlanFile> {
+    build_plan_with_resolution(
+        project_path,
+        candidates,
+        sources,
+        options,
+        PlanResolution::Native,
+    )
+}
+
+/// Builds a plan bound to the resolution evidence used to find its candidates.
+///
+/// # Errors
+///
+/// Returns an error for invalid resolution metadata, candidates, or declaration sources.
+pub fn build_plan_with_resolution(
+    project_path: String,
+    candidates: Vec<Candidate>,
+    sources: &BTreeMap<String, String>,
+    options: PlanOptions,
+    resolution: PlanResolution,
+) -> Result<PlanFile> {
+    let contract = resolution_contract(Some(&resolution))?;
     if !matches!(options.default_status.as_str(), "apply" | "ignore") {
         return Err(TypeTuneError::new(
             "Invalid default plan status. Expected \"apply\" or \"ignore\".",
@@ -115,7 +188,8 @@ pub fn build_plan(
                     candidate.source_path
                 ))
             })?;
-            let source_fingerprint = create_source_fingerprint(&candidate, source)?;
+            let source_fingerprint =
+                plan_source_fingerprint(&candidate, source, contract.as_deref())?;
             let status = if candidate.is_ignored(&options.ignore_entries) {
                 "ignore".into()
             } else {
@@ -135,11 +209,39 @@ pub fn build_plan(
         .format(&Rfc3339)
         .map_err(|error| TypeTuneError::new(format!("Could not format plan timestamp: {error}")))?;
     Ok(PlanFile {
-        version: 1,
+        version: 2,
         project_path,
         created_at,
         options,
+        resolution: Some(resolution),
         entries,
+    })
+}
+
+fn resolution_contract(resolution: Option<&PlanResolution>) -> Result<Option<String>> {
+    if let Some(PlanResolution::CompilerBridge { graph_fingerprint }) = resolution
+        && !crate::compiler_bridge::valid_digest(graph_fingerprint)
+    {
+        return Err(TypeTuneError::new(
+            "Invalid plan compiler graph fingerprint. Regenerate the plan.",
+        ));
+    }
+    resolution
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| TypeTuneError::new(format!("Invalid plan resolution metadata: {error}")))
+}
+
+fn plan_source_fingerprint(
+    candidate: &Candidate,
+    source: &str,
+    contract: Option<&str>,
+) -> Result<String> {
+    let fingerprint = create_source_fingerprint(candidate, source)?;
+    Ok(if let Some(contract) = contract {
+        sha256(&format!("type-tune.plan.v2\n{contract}\n{fingerprint}"))
+    } else {
+        fingerprint
     })
 }
 
@@ -225,7 +327,7 @@ mod tests {
             },
         )
         .expect("builds");
-        assert_eq!(plan.version, 1);
+        assert_eq!(plan.version, 2);
         assert_eq!(plan.entries[0].status, "ignore");
         assert_eq!(plan.entries[0].candidate.symbol_name, "Shared");
         assert!(render_plan_markdown(&plan).contains("- [ignore]"));
@@ -397,6 +499,7 @@ mod tests {
     fn rejects_unknown_reviewed_markdown_candidates() {
         let plan = PlanFile {
             version: 1,
+            resolution: None,
             project_path: "tsconfig.json".into(),
             created_at: "2025-01-01T00:00:00Z".into(),
             options: PlanOptions {

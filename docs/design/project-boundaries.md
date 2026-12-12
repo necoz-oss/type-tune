@@ -1,9 +1,8 @@
 # Project boundary investigation
 
-Status: selected source symlinks are rejected during discovery; explicit boundary selection and
-external-import completeness are not implemented. Historical evidence below was collected
-at `b9f784747dbc0b5b0cd8091fabae213c55dfec92` with the existing debug binary and TypeScript
-6.0.3. This is not a claim of complete TypeScript module-resolution parity or a filesystem sandbox.
+Native source discovery rejects selected symlinks. The opt-in compiler bridge applies a stricter
+implementation boundary and verifies the selected TypeScript graph before scanning or writing.
+The historical evidence below predates the bridge and describes Native behavior.
 
 ## Current responsibilities
 
@@ -22,6 +21,17 @@ starting point and compiler working directory. The selected tsconfig path is pas
 the compiler. A root change can consequently alter package resolution and compiler selection as
 well as the meaning of persisted paths. `projectPath` in a v1 plan does not encode a workspace
 boundary; apply reloads it and rescans, so a plan-supplied boundary must not become write authority.
+
+## Compiler bridge boundary
+
+The compiler bridge bounds implementation sources to the canonical directory of the selected
+configuration. It rejects a configuration that would widen the Rust root above that directory.
+It verifies the compiler's implementation inventory and edges against Rust discovery and rewrite
+capabilities. A package, declaration, symlink, or compiler resolution result cannot authorize an
+implementation source. External declaration and JSON metadata reads are allowed under the guarded
+host. Apply verifies the current boundary and graph in the mode recorded in the reviewed plan.
+See [compiler resolution and source-read limits](compiler-resolution-bridge.md) and
+[the plan format](plan-format.md).
 
 ## Evidence and blocker
 
@@ -53,7 +63,7 @@ fix:
    `files` selects only `src/main.ts` and its import resolves through an otherwise unselected
    `src/linked` symlink to an external source: discovery does not traverse that link, but the scan
    still exits successfully with no candidates while TypeScript lists the linked source. This
-   incomplete-analysis case is deferred to the external-import resolution phase.
+   incomplete-analysis case still applies in Native mode. The compiler bridge rejects it.
 
 The native nuxt.com checkout at `71a7374d88f3747658eebb7e2384fc593aa706cc` also reproduced the
 original generated-config rejection: scanning its unmodified `.nuxt/tsconfig.app.json` exited 1
@@ -75,7 +85,7 @@ Do not infer wider authority from configured paths, discovered sources, Git root
 The legacy inferred default needs an explicit compatibility/security decision, because relative or
 package inheritance can currently expand it.
 
-Before implementing explicit boundary support, discovery needs a fail-closed way to identify
+Native discovery would need a fail-closed way to identify
 out-of-bound project imports without prohibiting normal package/config dependency reads. This needs a bounded resolution
 policy and tests against TypeScript, including symlinks, declaration inputs and package managers;
 the current in-root-only resolver cannot establish completeness by itself. Reject unsupported cases

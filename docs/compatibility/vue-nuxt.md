@@ -63,6 +63,11 @@ reviewed partial apply and compiler-failure rollback. The matrix no longer claim
 move succeeds, and does not run its old post-approval compiler-rollback scenario when that move is
 blocked earlier.
 
+The opt-in TypeScript compiler bridge rejects Vue and Nuxt configurations whose graphs require
+SFCs, project references or virtual sources. TypeScript program membership cannot establish
+template or style coverage. Native Vue limitations, including `unresolvedVueSfc`, continue to
+gate supported moves. [Compiler bridge scope](../design/compiler-resolution-bridge.md)
+
 ## Reproduce
 
 ```sh

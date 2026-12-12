@@ -8,6 +8,71 @@ use std::{
 
 use type_tune_core::model::{Candidate, ImportStrategy};
 
+pub(crate) struct ProjectAnalysis {
+    pub(crate) config: type_tune_core::config::ProjectConfig,
+    pub(crate) scan: type_tune_core::scan::ProjectScan,
+    pub(crate) diagnostics: Vec<type_tune_core::model::ScanDiagnostic>,
+    pub(crate) bridge: Option<BridgeInputs>,
+}
+
+pub(crate) struct BridgeInputs {
+    pub(crate) fingerprint: String,
+    pub(crate) sources: BTreeMap<String, String>,
+}
+
+pub(crate) fn analyze_project(
+    project: &Path,
+    include_generated: bool,
+    explain: bool,
+    mode: type_tune_core::ResolutionMode,
+) -> type_tune_core::Result<ProjectAnalysis> {
+    use type_tune_core::{ResolutionMode, scan};
+    if mode == ResolutionMode::CompilerBridge {
+        let result = scan::scan_with_compiler(project, include_generated, explain)?;
+        return Ok(ProjectAnalysis {
+            config: result.config,
+            scan: result.project,
+            diagnostics: result.diagnostics,
+            bridge: Some(BridgeInputs {
+                fingerprint: result.fingerprint,
+                sources: result.sources,
+            }),
+        });
+    }
+    let config = type_tune_core::config::load_project_config(project)?;
+    let (scan, diagnostics) = if explain {
+        let (candidates, diagnostics) =
+            scan::scan_tsconfig_with_generated_and_diagnostics(project, include_generated)?;
+        let analysis_limitations = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.reason == "unresolvedVueSfc")
+            .map(|diagnostic| type_tune_core::model::AnalysisLimitation {
+                path: diagnostic.source_path.clone(),
+                reason: diagnostic.reason.clone(),
+                message: diagnostic.message.clone(),
+            })
+            .collect();
+        (
+            scan::ProjectScan {
+                candidates,
+                analysis_limitations,
+            },
+            diagnostics,
+        )
+    } else {
+        (
+            scan::scan_tsconfig_project(project, include_generated)?,
+            Vec::new(),
+        )
+    };
+    Ok(ProjectAnalysis {
+        config,
+        scan,
+        diagnostics,
+        bridge: None,
+    })
+}
+
 /// Loads TypeScript project configuration for CLI commands.
 pub(crate) fn load_project_config(
     project: &Path,

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, fs, path::Path};
 
-use crate::commit::stage_and_commit;
+use crate::commit::{RewriteValidation, stage_and_commit};
 
 /// Validates changes against TypeScript and restores the original files.
 pub(crate) fn preview_changes(
@@ -10,23 +10,14 @@ pub(crate) fn preview_changes(
     compiler_project: &Path,
     changes: &BTreeMap<String, String>,
     compile_failure_message: &str,
+    validation: RewriteValidation,
 ) -> Result<(), String> {
     if changes.is_empty() {
         return Ok(());
     }
     let mut transaction =
         stage_and_commit(project_root, changes).map_err(|error| error.to_string())?;
-    let validation = type_tune_core::compiler::validate_typescript_project_diagnostics(
-        project_root,
-        compiler_project,
-    )
-    .and_then(|()| {
-        type_tune_core::compiler::validate_vue_script_edits(
-            project_root,
-            compiler_project,
-            changes.keys(),
-        )
-    });
+    let validation = validation.validate(project_root, compiler_project, changes);
     let rollback = transaction.rollback();
     match (validation, rollback) {
         (Ok(()), Ok(())) => Ok(()),
