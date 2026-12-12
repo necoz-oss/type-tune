@@ -2,6 +2,8 @@
 
 pub mod ai;
 pub mod compiler;
+mod compiler_bridge;
+pub use compiler_bridge::ResolutionMode;
 pub mod config;
 pub mod destination;
 pub mod edit;

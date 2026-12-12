@@ -102,6 +102,11 @@ Limiting the gate to candidates that file could affect is future work.
 entry identifies the candidate, source, destination, referrers, local dependencies, and import
 strategy. It also stores a fingerprint of the source state that `apply` uses to detect stale work.
 
+New JSON plans record the selected resolution mode. Compiler bridge plans also record a
+fingerprint of their verified compiler graph. Apply reuses the recorded mode and rejects
+conflicting overrides. See [the JSON plan format](design/plan-format.md) and
+[compiler bridge scope and dependencies](design/compiler-resolution-bridge.md).
+
 The default entry status is `ignore`. A user selects a move by marking it `apply` in the reviewed
 Markdown or using `review --markdown <path>`. This plan-first requirement makes batch refactors
 auditable and prevents a scan from turning into an unreviewed rewrite.

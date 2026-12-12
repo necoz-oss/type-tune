@@ -52,27 +52,48 @@ pub(crate) fn stage_and_commit(
     Ok(transaction)
 }
 
+/// Selects validation with the same resolution contract used before the rewrite.
+#[derive(Clone, Copy)]
+pub(crate) struct RewriteValidation {
+    pub(crate) mode: type_tune_core::ResolutionMode,
+    pub(crate) include_generated: bool,
+}
+
+impl RewriteValidation {
+    pub(crate) fn validate(
+        self,
+        project_root: &Path,
+        compiler_project: &Path,
+        changes: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        if self.mode == type_tune_core::ResolutionMode::CompilerBridge {
+            return type_tune_core::scan::validate_compiler_graph(
+                compiler_project,
+                self.include_generated,
+            )
+            .map_err(|error| error.to_string());
+        }
+        type_tune_core::compiler::validate_typescript_project_diagnostics(
+            project_root,
+            compiler_project,
+        )?;
+        type_tune_core::compiler::validate_vue_script_edits(
+            project_root,
+            compiler_project,
+            changes.keys(),
+        )
+    }
+}
+
 /// Commits changes, validates the TypeScript project, and rolls back validation failures.
 pub(crate) fn commit_and_validate(
     project_root: &Path,
     compiler_project: &Path,
     changes: &BTreeMap<String, String>,
+    validation: RewriteValidation,
 ) -> Result<(), CommitError> {
     let mut transaction = stage_and_commit(project_root, changes)?;
-    if let Err(diagnostics) = type_tune_core::compiler::validate_typescript_project_diagnostics(
-        project_root,
-        compiler_project,
-    ) {
-        return Err(CommitError::Validation {
-            diagnostics,
-            rollback: transaction.rollback().err().map(|error| error.to_string()),
-        });
-    }
-    if let Err(diagnostics) = type_tune_core::compiler::validate_vue_script_edits(
-        project_root,
-        compiler_project,
-        changes.keys(),
-    ) {
+    if let Err(diagnostics) = validation.validate(project_root, compiler_project, changes) {
         return Err(CommitError::Validation {
             diagnostics,
             rollback: transaction.rollback().err().map(|error| error.to_string()),
