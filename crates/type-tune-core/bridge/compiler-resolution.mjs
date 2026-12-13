@@ -99,7 +99,11 @@ function run(request) {
   const realpath = ts.sys.realpath.bind(ts.sys);
   function guardedRealpath(fileName) {
     const target = realpath(fileName);
-    if (key(absolute(fileName)) !== key(absolute(target))) contentsIdentity(fileName);
+    // TypeScript canonicalizes package directories when reading peer metadata.
+    // File aliases still pass through the same identity checks as source reads.
+    if (key(absolute(fileName)) !== key(absolute(target)) && !fs.statSync(target).isDirectory()) {
+      contentsIdentity(fileName);
+    }
     return target;
   }
   const project = absolute(request.project);
