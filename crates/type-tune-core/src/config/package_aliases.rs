@@ -2,7 +2,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -62,9 +61,10 @@ pub(super) fn load_package_module_aliases(
     custom_conditions: &[String],
     package_require_condition: bool,
     package_node_condition: bool,
+    guard_metadata: bool,
 ) -> Result<BTreeMap<String, Vec<String>>> {
     let package_path = project_root.join("package.json");
-    let content = match fs::read_to_string(&package_path) {
+    let content = match super::read_package_json(&package_path, guard_metadata) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(error) => {

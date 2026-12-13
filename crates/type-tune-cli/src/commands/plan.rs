@@ -2,22 +2,25 @@
 
 use std::{path::Path, process::ExitCode};
 
-use type_tune_core::{destination::PlacementStyle, model::Candidate};
+use type_tune_core::{
+    ResolutionMode, destination::PlacementStyle, model::Candidate, plan::PlanResolution,
+};
 
 use crate::{
     help::print_plan_help,
     options::{
         PLAN_OPTIONS, has_flag, has_help_flag, option_value, parse_ai_timeout_ms,
         parse_default_status, parse_minimum_referrers, parse_optional_positive_integer,
-        parse_placement_style, parse_referrer_count_exclusions, read_ignore_entries,
-        validate_ai_on_error, validate_ai_provider, validate_options,
+        parse_placement_style, parse_referrer_count_exclusions, parse_resolution_mode,
+        read_ignore_entries, validate_ai_on_error, validate_ai_provider, validate_options,
     },
     output::write_text_file,
-    project::{read_candidate_sources, read_rewrite_sources},
+    project::{BridgeInputs, analyze_project, read_candidate_sources, read_rewrite_sources},
 };
 
 /// Eligibility options used while producing plan candidates.
 pub(crate) struct PlanCandidateOptions<'a> {
+    pub(crate) resolution_mode: ResolutionMode,
     pub(crate) include_generated: bool,
     pub(crate) placement_style: PlacementStyle,
     pub(crate) include_kinds: &'a [String],
@@ -31,14 +34,16 @@ pub(crate) struct PlanCandidateOptions<'a> {
 pub(crate) fn scan_plan_candidates(
     project: &str,
     options: PlanCandidateOptions<'_>,
-) -> type_tune_core::Result<Vec<Candidate>> {
-    let config = type_tune_core::config::load_project_config(Path::new(project))?;
-    let candidates = type_tune_core::scan::scan_tsconfig_with_generated(
+) -> type_tune_core::Result<(Vec<Candidate>, Option<BridgeInputs>)> {
+    let analysis = analyze_project(
         Path::new(project),
         options.include_generated,
+        false,
+        options.resolution_mode,
     )?;
+    let config = analysis.config;
     let (candidates, _) = type_tune_core::scan::filter_candidates_with_diagnostics(
-        candidates,
+        analysis.scan.candidates,
         type_tune_core::scan::ScanFilterOptions {
             minimum_referrers: options.minimum_referrers,
             referrer_count_exclusions: options.exclusions,
@@ -50,7 +55,7 @@ pub(crate) fn scan_plan_candidates(
             path_aliases: &config.paths,
         },
     );
-    Ok(candidates)
+    Ok((candidates, analysis.bridge))
 }
 
 /// Builds a persisted plan after reading its declaration sources.
@@ -58,10 +63,28 @@ pub(crate) fn build_plan(
     project: &str,
     candidates: Vec<Candidate>,
     options: type_tune_core::plan::PlanOptions,
+    bridge: Option<&BridgeInputs>,
 ) -> Result<type_tune_core::plan::PlanFile, String> {
-    let sources = read_candidate_sources(Path::new(project), &candidates)?;
-    type_tune_core::plan::build_plan(project.into(), candidates, &sources, options)
-        .map_err(|error| error.to_string())
+    let native_sources;
+    let (sources, resolution) = if let Some(bridge) = bridge {
+        (
+            &bridge.sources,
+            PlanResolution::CompilerBridge {
+                graph_fingerprint: bridge.fingerprint.clone(),
+            },
+        )
+    } else {
+        native_sources = read_candidate_sources(Path::new(project), &candidates)?;
+        (&native_sources, PlanResolution::Native)
+    };
+    type_tune_core::plan::build_plan_with_resolution(
+        project.into(),
+        candidates,
+        sources,
+        options,
+        resolution,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Builds the AI review request with all rewrite-relevant source files.
@@ -71,7 +94,18 @@ pub(crate) fn build_ai_review_request(
     context: &str,
     max_candidates: Option<usize>,
     max_context_bytes: Option<usize>,
+    bridge: Option<&BridgeInputs>,
 ) -> Result<type_tune_core::ai::AiReviewRequest, String> {
+    if let Some(bridge) = bridge {
+        return type_tune_core::ai::build_request(
+            plan,
+            &bridge.sources,
+            context,
+            max_candidates,
+            max_context_bytes,
+        )
+        .map_err(|error| error.to_string());
+    }
     let candidates = plan
         .entries
         .iter()
@@ -149,6 +183,13 @@ pub(crate) fn run_plan() -> ExitCode {
         eprintln!("{error}");
         return ExitCode::from(2);
     }
+    let resolution_mode = match parse_resolution_mode(&arguments) {
+        Ok(mode) => mode.unwrap_or_default(),
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
     let project = option_value(&arguments, "--project").unwrap_or("tsconfig.json");
     let out = option_value(&arguments, "--out").unwrap_or(".type-tune/plan.json");
     let markdown = option_value(&arguments, "--markdown").unwrap_or(".type-tune/plan.md");
@@ -204,9 +245,10 @@ pub(crate) fn run_plan() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let candidates = match scan_plan_candidates(
+    let (candidates, bridge) = match scan_plan_candidates(
         project,
         PlanCandidateOptions {
+            resolution_mode,
             include_generated,
             placement_style,
             include_kinds: &include_kinds,
@@ -236,6 +278,7 @@ pub(crate) fn run_plan() -> ExitCode {
             include_existing_types,
             include_generated,
         },
+        bridge.as_ref(),
     ) {
         Ok(plan) => plan,
         Err(error) => {
@@ -292,6 +335,7 @@ pub(crate) fn run_plan() -> ExitCode {
             context,
             max_candidates,
             max_context_bytes,
+            bridge.as_ref(),
         ) {
             Ok(request) => request,
             Err(error) => {

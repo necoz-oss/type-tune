@@ -15,6 +15,13 @@ pub fn merge_plan_markdown_state(plan: &PlanFile, markdown: &str) -> Result<Plan
     let mut reviewed_statuses = BTreeMap::<String, (String, Option<String>)>::new();
     let mut current_id: Option<String> = None;
     for line in markdown.lines() {
+        if let Some(resolver) = line.strip_prefix("Resolver: ")
+            && resolver != format!("`{}`", plan.resolution_mode().as_str())
+        {
+            return Err(TypeTuneError::new(
+                "Review Markdown resolver does not match the plan.",
+            ));
+        }
         if let Some((candidate_id, status)) = parse_markdown_candidate_status(line)? {
             if reviewed_statuses
                 .insert(candidate_id.to_owned(), (status, None))
@@ -129,6 +136,7 @@ pub fn render_plan_markdown(plan: &PlanFile) -> String {
         "# type-tune plan".into(),
         String::new(),
         format!("Project: `{}`", plan.project_path),
+        format!("Resolver: `{}`", plan.resolution_mode().as_str()),
         format!("Created: `{}`", plan.created_at),
         format!("Candidates: {}", plan.entries.len()),
         String::new(),

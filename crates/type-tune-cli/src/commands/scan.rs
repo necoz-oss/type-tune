@@ -3,6 +3,7 @@
 use std::{path::Path, process::ExitCode};
 
 use type_tune_core::{
+    ResolutionMode,
     destination::PlacementStyle,
     model::{AnalysisLimitation, Candidate, ScanDiagnostic},
 };
@@ -12,8 +13,10 @@ use crate::{
     options::{
         SCAN_OPTIONS, has_flag, has_help_flag, option_value, parse_first_include_kinds,
         parse_minimum_referrers, parse_placement_style, parse_referrer_count_exclusions,
-        parse_scan_format, read_ignore_entries, scan_project_path, validate_options,
+        parse_resolution_mode, parse_scan_format, read_ignore_entries, scan_project_path,
+        validate_options,
     },
+    project::analyze_project,
     scan::{remove_unsupported_candidates, sort_diagnostics},
 };
 
@@ -32,6 +35,13 @@ pub(crate) fn run_scan() -> ExitCode {
         eprintln!("{error}");
         return ExitCode::from(2);
     }
+    let resolution_mode = match parse_resolution_mode(&arguments) {
+        Ok(mode) => mode.unwrap_or_default(),
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
     let format = match parse_scan_format(&arguments) {
         Ok(value) => value,
         Err(error) => {
@@ -86,6 +96,7 @@ pub(crate) fn run_scan() -> ExitCode {
     match scan_candidates(
         project,
         ScanCandidateOptions {
+            resolution_mode,
             minimum_referrers: minimum,
             exclusions: &exclusions,
             include_kinds: &include_kinds,
@@ -115,6 +126,7 @@ pub(crate) fn run_scan() -> ExitCode {
 
 /// Eligibility options used while scanning candidates.
 pub(crate) struct ScanCandidateOptions<'a> {
+    pub(crate) resolution_mode: ResolutionMode,
     pub(crate) minimum_referrers: usize,
     pub(crate) exclusions: &'a [String],
     pub(crate) include_kinds: &'a [String],
@@ -167,7 +179,13 @@ pub(crate) fn scan_candidates(
     project: &str,
     options: ScanCandidateOptions<'_>,
 ) -> type_tune_core::Result<ScanResult> {
-    let config = type_tune_core::config::load_project_config(Path::new(project))?;
+    let analysis = analyze_project(
+        Path::new(project),
+        options.include_generated,
+        options.explain,
+        options.resolution_mode,
+    )?;
+    let config = analysis.config;
     let filter = |candidates| {
         type_tune_core::scan::filter_candidates_with_diagnostics(
             candidates,
@@ -183,33 +201,10 @@ pub(crate) fn scan_candidates(
             },
         )
     };
-    let (candidates, unsupported_diagnostics, analysis_limitations) = if options.explain {
-        let (candidates, diagnostics) =
-            type_tune_core::scan::scan_tsconfig_with_generated_and_diagnostics(
-                Path::new(project),
-                options.include_generated,
-            )?;
-        let limitations = diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.reason == "unresolvedVueSfc")
-            .map(|diagnostic| AnalysisLimitation {
-                path: diagnostic.source_path.clone(),
-                reason: diagnostic.reason.clone(),
-                message: diagnostic.message.clone(),
-            })
-            .collect::<Vec<_>>();
-        (candidates, diagnostics, limitations)
-    } else {
-        let scan = type_tune_core::scan::scan_tsconfig_project(
-            Path::new(project),
-            options.include_generated,
-        )?;
-        (scan.candidates, Vec::new(), scan.analysis_limitations)
-    };
-    let (mut candidates, mut diagnostics) = filter(candidates);
+    let (mut candidates, mut diagnostics) = filter(analysis.scan.candidates);
     if options.explain {
         let (filtered_candidates, mut unsupported_diagnostics) =
-            remove_unsupported_candidates(candidates, unsupported_diagnostics);
+            remove_unsupported_candidates(candidates, analysis.diagnostics);
         candidates = filtered_candidates;
         diagnostics.append(&mut unsupported_diagnostics);
         sort_diagnostics(&mut diagnostics);
@@ -217,6 +212,6 @@ pub(crate) fn scan_candidates(
     Ok(ScanResult {
         candidates,
         diagnostics,
-        analysis_limitations,
+        analysis_limitations: analysis.scan.analysis_limitations,
     })
 }

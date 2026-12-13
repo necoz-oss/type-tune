@@ -3,15 +3,15 @@
 use std::{path::Path, process::ExitCode};
 
 use crate::{
-    commit::{commit_and_validate, report_commit_failure},
+    commit::{RewriteValidation, commit_and_validate, report_commit_failure},
     help::print_extract_help,
     options::{
         EXTRACT_OPTIONS, has_flag, has_help_flag, option_value, parse_placement_style,
-        validate_options,
+        parse_resolution_mode, validate_options,
     },
     preview::{classify_dry_run_paths, preview_changes},
     project::{
-        add_source_package_aliases, compiler_project, load_project_config,
+        add_source_package_aliases, analyze_project, compiler_project,
         normalize_project_input_path, plan_extraction_rewrite, read_rewrite_sources,
     },
 };
@@ -48,13 +48,22 @@ pub(crate) fn run_extract() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut config = match load_project_config(Path::new(project)) {
-        Ok(config) => config,
+    let mode = match parse_resolution_mode(options) {
+        Ok(mode) => mode.unwrap_or_default(),
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    let include_generated = has_flag(options, "--include-generated");
+    let analysis = match analyze_project(Path::new(project), include_generated, false, mode) {
+        Ok(analysis) => analysis,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
     };
+    let mut config = analysis.config;
     let source_path = match normalize_project_input_path(&config.project_root, source_input) {
         Ok(path) => path,
         Err(error) => {
@@ -72,24 +81,15 @@ pub(crate) fn run_extract() -> ExitCode {
         },
         None => None,
     };
-    let candidates = match type_tune_core::scan::scan_tsconfig_with_generated(
-        Path::new(project),
-        has_flag(options, "--include-generated"),
-    ) {
-        Ok(candidates) => type_tune_core::scan::filter_existing_types(
-            type_tune_core::scan::apply_placement_with_aliases(
-                candidates,
-                placement_style,
-                config.base_url.as_deref(),
-                &config.paths,
-            ),
-            true,
+    let candidates = type_tune_core::scan::filter_existing_types(
+        type_tune_core::scan::apply_placement_with_aliases(
+            analysis.scan.candidates,
+            placement_style,
+            config.base_url.as_deref(),
+            &config.paths,
         ),
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
+        true,
+    );
     let matches = candidates
         .into_iter()
         .filter(|candidate| {
@@ -131,17 +131,23 @@ pub(crate) fn run_extract() -> ExitCode {
         eprintln!("{error}");
         return ExitCode::FAILURE;
     }
-    let sources = match read_rewrite_sources(Path::new(project), std::slice::from_ref(&candidate)) {
-        Ok(sources) => sources,
-        Err(error) => {
+    let sources = if let Some(bridge) = analysis.bridge {
+        bridge.sources
+    } else {
+        let sources =
+            match read_rewrite_sources(Path::new(project), std::slice::from_ref(&candidate)) {
+                Ok(sources) => sources,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+        if let Err(error) = add_source_package_aliases(&mut config, &sources) {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
+        sources
     };
-    if let Err(error) = add_source_package_aliases(&mut config, &sources) {
-        eprintln!("{error}");
-        return ExitCode::FAILURE;
-    }
     let changes = match plan_extraction_rewrite(
         &config,
         std::slice::from_ref(&candidate),
@@ -153,6 +159,20 @@ pub(crate) fn run_extract() -> ExitCode {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
+    };
+    if mode == type_tune_core::ResolutionMode::CompilerBridge
+        && let Err(error) = type_tune_core::scan::validate_compiler_targets(
+            &config.project_root,
+            changes.keys(),
+            include_generated,
+        )
+    {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    let validation = RewriteValidation {
+        mode,
+        include_generated,
     };
     let compiler_project = match compiler_project(Path::new(project)) {
         Ok(path) => path,
@@ -167,6 +187,7 @@ pub(crate) fn run_extract() -> ExitCode {
             &compiler_project,
             &changes,
             "Compile validation failed during extract dry run; rolled back file changes.",
+            validation,
         ) {
             eprintln!("{error}");
             return ExitCode::FAILURE;
@@ -186,7 +207,12 @@ pub(crate) fn run_extract() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if let Err(error) = commit_and_validate(&config.project_root, &compiler_project, &changes) {
+    if let Err(error) = commit_and_validate(
+        &config.project_root,
+        &compiler_project,
+        &changes,
+        validation,
+    ) {
         return report_commit_failure("extract", error);
     }
     println!(

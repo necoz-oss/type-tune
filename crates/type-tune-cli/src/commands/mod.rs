@@ -58,6 +58,7 @@ mod tests {
             let scan = scan_candidates(
                 project,
                 ScanCandidateOptions {
+                    resolution_mode: Default::default(),
                     minimum_referrers: 2,
                     exclusions: &[],
                     include_kinds: &kinds,
@@ -106,9 +107,10 @@ mod tests {
                 );
                 shared_id = Some(diagnostic["candidateId"].as_str().unwrap().to_owned());
             }
-            let planned = scan_plan_candidates(
+            let (planned, _) = scan_plan_candidates(
                 project,
                 PlanCandidateOptions {
+                    resolution_mode: Default::default(),
                     include_generated: false,
                     placement_style: PlacementStyle::Collocation,
                     include_kinds: &kinds,

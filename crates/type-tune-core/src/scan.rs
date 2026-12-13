@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod barrels;
+mod bridge;
 mod declarations;
 mod discovery;
 mod filter;
@@ -155,6 +156,90 @@ pub fn scan_tsconfig_with_generated_and_diagnostics(
         &parsed.limitations,
     )?;
     Ok((candidates, diagnostics))
+}
+
+/// A compiler-verified scan plus the exact implementation inputs for rewriting.
+pub struct CompilerProjectScan {
+    /// Rust project configuration reconciled against the compiler graph.
+    pub config: crate::config::ProjectConfig,
+    /// Rust candidates and analysis limitations.
+    pub project: ProjectScan,
+    /// Explain diagnostics, when requested.
+    pub diagnostics: Vec<ScanDiagnostic>,
+    /// Project-relative implementation files verified against compiler reads.
+    pub sources: BTreeMap<String, String>,
+    /// Fingerprint of the compiler graph and its inputs.
+    pub fingerprint: String,
+}
+
+/// Scans a TypeScript-only project after checking compiler and Rust resolution agreement.
+///
+/// # Errors
+///
+/// Returns an error when the compiler graph, source identity, or Rust coverage cannot be verified.
+pub fn scan_with_compiler(
+    project: &Path,
+    include_generated: bool,
+    explain: bool,
+) -> Result<CompilerProjectScan> {
+    let verified = bridge::verify(project, include_generated, false)?;
+    let config = verified.config;
+    let diagnostics = if explain {
+        unsupported_dependency_diagnostics(&writable_sources(&verified.parsed.analyzed))
+    } else {
+        Vec::new()
+    };
+    let candidates = scan_parsed_project_files_with_aliases(
+        verified.parsed.analyzed,
+        config.base_url.as_deref(),
+        &config.explicit_paths,
+        &config.package_aliases,
+        &config.root_dirs,
+        &config.module_suffixes,
+        explain,
+        config.preserve_path_aliases,
+        node_module_specifier_extension(config.package_node_condition),
+        &[],
+    )?;
+    Ok(CompilerProjectScan {
+        config,
+        project: ProjectScan {
+            candidates,
+            analysis_limitations: Vec::new(),
+        },
+        diagnostics,
+        sources: verified.sources,
+        fingerprint: verified.fingerprint,
+    })
+}
+
+/// Validates compiler-bridge rewrites with the guarded compiler host and graph reconciliation.
+///
+/// # Errors
+///
+/// Returns an error for compiler diagnostics or an unverifiable rewritten graph.
+pub fn validate_compiler_graph(project: &Path, include_generated: bool) -> Result<()> {
+    bridge::verify(project, include_generated, true).map(|_| ())
+}
+
+/// Validates planned edit targets under the same source policy used for bridge inputs.
+///
+/// # Errors
+///
+/// Returns an error when a target would violate the implementation boundary.
+pub fn validate_compiler_targets<'a>(
+    root: &Path,
+    paths: impl IntoIterator<Item = &'a String>,
+    include_generated: bool,
+) -> Result<()> {
+    for path in paths {
+        crate::compiler_bridge::authorize_implementation(
+            root,
+            &root.join(path),
+            include_generated,
+        )?;
+    }
+    Ok(())
 }
 
 /// Scans parsed source files for exported declaration candidates.

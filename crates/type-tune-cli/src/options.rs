@@ -65,6 +65,7 @@ pub(crate) struct CommandOptions {
 pub(crate) const SCAN_OPTIONS: CommandOptions = CommandOptions {
     value_options: &[
         "--project",
+        "--resolution-mode",
         "--format",
         "--min-referrers",
         "--referrer-count-exclude",
@@ -84,6 +85,7 @@ pub(crate) const SCAN_OPTIONS: CommandOptions = CommandOptions {
 pub(crate) const PLAN_OPTIONS: CommandOptions = CommandOptions {
     value_options: &[
         "--project",
+        "--resolution-mode",
         "--out",
         "--markdown",
         "--min-referrers",
@@ -121,15 +123,44 @@ pub(crate) const REVIEW_OPTIONS: CommandOptions = CommandOptions {
 
 /// Options accepted by `apply`.
 pub(crate) const APPLY_OPTIONS: CommandOptions = CommandOptions {
-    value_options: &["--plan", "--markdown"],
+    value_options: &["--plan", "--markdown", "--resolution-mode"],
     flag_options: &["--accept-unreviewed", "--dry-run"],
 };
 
 /// Options accepted by `extract`.
 pub(crate) const EXTRACT_OPTIONS: CommandOptions = CommandOptions {
-    value_options: &["--from", "--to", "--project", "--placement-style"],
+    value_options: &[
+        "--from",
+        "--to",
+        "--project",
+        "--placement-style",
+        "--resolution-mode",
+    ],
     flag_options: &["--dry-run", "--include-generated"],
 };
+
+/// Parses an explicit mode, keeping an omitted apply option distinct from Native.
+pub(crate) fn parse_resolution_mode(
+    arguments: &[String],
+) -> Result<Option<type_tune_core::ResolutionMode>, String> {
+    use type_tune_core::ResolutionMode;
+    if arguments
+        .iter()
+        .filter(|argument| argument.as_str() == "--resolution-mode")
+        .count()
+        > 1
+    {
+        return Err("Supply --resolution-mode at most once.".into());
+    }
+    match option_value(arguments, "--resolution-mode") {
+        None => Ok(None),
+        Some("native") => Ok(Some(ResolutionMode::Native)),
+        Some("compiler-bridge") => Ok(Some(ResolutionMode::CompilerBridge)),
+        Some(value) => Err(format!(
+            "Invalid resolution mode {value:?}. Use native or compiler-bridge."
+        )),
+    }
+}
 
 /// Parses the supported declaration destination placement styles.
 pub(crate) fn parse_placement_style(value: Option<&str>) -> Result<PlacementStyle, String> {

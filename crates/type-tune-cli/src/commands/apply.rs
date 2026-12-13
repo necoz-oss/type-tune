@@ -6,16 +6,23 @@ use std::{
     process::ExitCode,
 };
 
-use type_tune_core::source::is_vue_sfc_path;
+use type_tune_core::{
+    ResolutionMode,
+    plan::{PlanFile, PlanResolution},
+    source::is_vue_sfc_path,
+};
 
 use crate::{
-    commit::{commit_and_validate, report_commit_failure},
+    commit::{RewriteValidation, commit_and_validate, report_commit_failure},
     help::print_apply_help,
-    options::{APPLY_OPTIONS, has_flag, has_help_flag, option_value, validate_options},
+    options::{
+        APPLY_OPTIONS, has_flag, has_help_flag, option_value, parse_resolution_mode,
+        validate_options,
+    },
     output::read_text_file,
     preview::{classify_dry_run_paths, preview_changes},
     project::{
-        add_source_package_aliases, compiler_project, load_project_config, plan_extraction_rewrite,
+        add_source_package_aliases, analyze_project, compiler_project, plan_extraction_rewrite,
         read_rewrite_sources,
     },
 };
@@ -37,15 +44,12 @@ pub(crate) fn read_apply_plan(
     }
 }
 
-/// Re-scans a plan's project using the eligibility options captured in the plan.
-pub(crate) fn scan_plan_candidates(
-    plan: &type_tune_core::plan::PlanFile,
-) -> type_tune_core::Result<Vec<type_tune_core::model::Candidate>> {
-    let config = type_tune_core::config::load_project_config(Path::new(&plan.project_path))?;
-    let candidates = type_tune_core::scan::scan_tsconfig_with_generated(
-        Path::new(&plan.project_path),
-        plan.options.include_generated,
-    )?;
+/// Applies the eligibility options captured in the plan to current candidates.
+fn filter_plan_candidates(
+    plan: &PlanFile,
+    config: &type_tune_core::config::ProjectConfig,
+    candidates: Vec<type_tune_core::model::Candidate>,
+) -> Vec<type_tune_core::model::Candidate> {
     let candidates = type_tune_core::scan::apply_placement_with_aliases(
         candidates,
         plan.options.placement_style,
@@ -61,10 +65,7 @@ pub(crate) fn scan_plan_candidates(
         candidates,
         &plan.options.referrer_count_exclude_globs,
     );
-    Ok(type_tune_core::scan::filter_min_referrers(
-        candidates,
-        plan.options.min_referrers,
-    ))
+    type_tune_core::scan::filter_min_referrers(candidates, plan.options.min_referrers)
 }
 
 /// Runs the apply command.
@@ -100,13 +101,40 @@ pub(crate) fn run_apply() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut config = match load_project_config(Path::new(&plan.project_path)) {
-        Ok(config) => config,
+    let mode = plan.resolution_mode();
+    match parse_resolution_mode(&arguments) {
+        Ok(Some(requested)) if requested != mode => {
+            eprintln!(
+                "Requested resolution mode {} conflicts with the plan's {} mode.",
+                requested.as_str(),
+                mode.as_str()
+            );
+            return ExitCode::from(2);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    }
+    let project_path = Path::new(&plan.project_path);
+    let include_generated = plan.options.include_generated;
+    let analysis = match analyze_project(project_path, include_generated, false, mode) {
+        Ok(analysis) => analysis,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
     };
+    if let Some(PlanResolution::CompilerBridge { graph_fingerprint }) = &plan.resolution
+        && analysis.bridge.as_ref().map(|bridge| &bridge.fingerprint) != Some(graph_fingerprint)
+    {
+        eprintln!(
+            "Stale compiler resolution graph. Regenerate and review the plan before applying."
+        );
+        return ExitCode::FAILURE;
+    }
+    let mut config = analysis.config;
     let planned_candidates = plan
         .entries
         .iter()
@@ -119,35 +147,29 @@ pub(crate) fn run_apply() -> ExitCode {
         eprintln!("{error}");
         return ExitCode::FAILURE;
     }
-    let current_candidates = match scan_plan_candidates(&plan) {
-        Ok(candidates) => candidates,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let current_candidates = filter_plan_candidates(&plan, &config, analysis.scan.candidates);
     if let Err(error) =
         type_tune_core::plan::validate_plan_candidate_metadata(&plan, &current_candidates)
     {
         eprintln!("{error}");
         return ExitCode::FAILURE;
     }
-    let candidates = plan
-        .entries
-        .iter()
-        .map(|entry| entry.candidate.clone())
-        .collect::<Vec<_>>();
-    let sources = match read_rewrite_sources(Path::new(&plan.project_path), &candidates) {
-        Ok(sources) => sources,
-        Err(error) => {
+    let sources = if let Some(bridge) = analysis.bridge {
+        bridge.sources
+    } else {
+        let sources = match read_rewrite_sources(project_path, &planned_candidates) {
+            Ok(sources) => sources,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Err(error) = add_source_package_aliases(&mut config, &sources) {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
+        sources
     };
-    if let Err(error) = add_source_package_aliases(&mut config, &sources) {
-        eprintln!("{error}");
-        return ExitCode::FAILURE;
-    }
     if let Err(error) = type_tune_core::plan::validate_plan_freshness(&plan, &sources) {
         eprintln!("{error}");
         return ExitCode::FAILURE;
@@ -229,8 +251,23 @@ pub(crate) fn run_apply() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ignored = candidates.len().saturating_sub(apply_candidates.len());
-    let project_path = Path::new(&plan.project_path);
+    if mode == ResolutionMode::CompilerBridge
+        && let Err(error) = type_tune_core::scan::validate_compiler_targets(
+            &config.project_root,
+            changes.keys(),
+            include_generated,
+        )
+    {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    let validation = RewriteValidation {
+        mode,
+        include_generated,
+    };
+    let ignored = planned_candidates
+        .len()
+        .saturating_sub(apply_candidates.len());
     let project_root = &config.project_root;
     let compiler_project = match compiler_project(project_path) {
         Ok(path) => path,
@@ -245,6 +282,7 @@ pub(crate) fn run_apply() -> ExitCode {
             &compiler_project,
             &changes,
             "Compile validation failed during apply dry run; rolled back file changes.",
+            validation,
         ) {
             eprintln!("{error}");
             return ExitCode::FAILURE;
@@ -268,7 +306,7 @@ pub(crate) fn run_apply() -> ExitCode {
         println!("Applied 0 candidates; {ignored} ignored. No file changes.");
         return ExitCode::SUCCESS;
     }
-    if let Err(error) = commit_and_validate(project_root, &compiler_project, &changes) {
+    if let Err(error) = commit_and_validate(project_root, &compiler_project, &changes, validation) {
         return report_commit_failure("apply", error);
     }
     println!(

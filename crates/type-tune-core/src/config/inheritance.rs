@@ -14,11 +14,25 @@ pub(super) fn load_extending_config(
     path: &Path,
     seen: &mut BTreeSet<PathBuf>,
     contributes_to_project_root: bool,
+    bridge: bool,
 ) -> Result<LoadedConfig> {
     let selected = seen.is_empty();
     let canonical_path = fs::canonicalize(path).map_err(|error| {
         TypeTuneError::new(format!("Could not read {}: {error}", path.display()))
     })?;
+    if bridge
+        && (path.extension().and_then(|extension| extension.to_str()) != Some("json")
+            || canonical_path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                != Some("json")
+            || !canonical_path.is_file())
+    {
+        return Err(crate::compiler_bridge::reject(format!(
+            "unsupported configuration identity {}.",
+            path.display()
+        )));
+    }
     if !seen.insert(canonical_path.clone()) {
         return Err(TypeTuneError::new(format!(
             "Circular tsconfig extends detected at {}.",
@@ -106,11 +120,12 @@ pub(super) fn load_extending_config(
     let mut parent = None;
     for extends_path in extends_paths.into_vec() {
         let (parent_path, parent_contributes_to_project_root) =
-            resolve_extends_path(&directory, &extends_path)?;
+            resolve_extends_path(&directory, &extends_path, bridge)?;
         let next = load_extending_config(
             &parent_path,
             seen,
             contributes_to_project_root && parent_contributes_to_project_root,
+            bridge,
         )?;
         parent = Some(match parent {
             Some(parent) => merge_configs(parent, next),
@@ -124,12 +139,16 @@ pub(super) fn load_extending_config(
     })
 }
 
-fn resolve_extends_path(directory: &Path, extends_path: &str) -> Result<(PathBuf, bool)> {
+fn resolve_extends_path(
+    directory: &Path,
+    extends_path: &str,
+    bridge: bool,
+) -> Result<(PathBuf, bool)> {
     let extends_path = extends_path.replace('\\', "/");
     if extends_path.starts_with('.') || Path::new(&extends_path).is_absolute() {
         return resolve_config_file_path(directory.join(&extends_path)).map(|path| (path, true));
     }
-    resolve_package_extends_path(directory, &extends_path).map(|path| (path, false))
+    resolve_package_extends_path(directory, &extends_path, bridge).map(|path| (path, false))
 }
 
 fn resolve_config_file_path(mut path: PathBuf) -> Result<PathBuf> {
@@ -148,13 +167,17 @@ fn resolve_config_file_path(mut path: PathBuf) -> Result<PathBuf> {
     }
 }
 
-fn resolve_package_extends_path(directory: &Path, extends_path: &str) -> Result<PathBuf> {
+fn resolve_package_extends_path(
+    directory: &Path,
+    extends_path: &str,
+    bridge: bool,
+) -> Result<PathBuf> {
     let mut current = Some(directory);
     while let Some(search_directory) = current {
         let node_modules = search_directory.join("node_modules");
         let (package_name, subpath) = split_package_specifier(extends_path);
         let package_root = node_modules.join(package_name);
-        if let Some(exports) = package_exports(&package_root)? {
+        if let Some(exports) = package_exports(&package_root, bridge)? {
             return match resolve_export(&package_root, &exports, subpath) {
                 ExportResolution::Resolved(path) => Ok(path),
                 ExportResolution::Rejected(reason) => Err(TypeTuneError::new(format!(
@@ -187,7 +210,7 @@ fn resolve_package_extends_path(directory: &Path, extends_path: &str) -> Result<
             }
         }
         if package_path.is_dir() {
-            if let Some(path) = package_tsconfig_path(&package_path)? {
+            if let Some(path) = package_tsconfig_path(&package_path, bridge)? {
                 return Ok(path);
             }
             let tsconfig_path = package_path.join("tsconfig.json");
@@ -220,12 +243,12 @@ fn split_package_specifier(specifier: &str) -> (&str, &str) {
     })
 }
 
-fn package_exports(package_path: &Path) -> Result<Option<serde_json::Value>> {
+fn package_exports(package_path: &Path, bridge: bool) -> Result<Option<serde_json::Value>> {
     let package_json = package_path.join("package.json");
     if !package_json.is_file() {
         return Ok(None);
     }
-    let content = fs::read_to_string(&package_json).map_err(|error| {
+    let content = super::read_package_json(&package_json, bridge).map_err(|error| {
         TypeTuneError::new(format!(
             "Could not read {}: {error}",
             package_json.display()
@@ -403,12 +426,12 @@ fn resolve_export_target(
     }
 }
 
-fn package_tsconfig_path(package_path: &Path) -> Result<Option<PathBuf>> {
+fn package_tsconfig_path(package_path: &Path, bridge: bool) -> Result<Option<PathBuf>> {
     let package_json = package_path.join("package.json");
     if !package_json.is_file() {
         return Ok(None);
     }
-    let content = fs::read_to_string(&package_json).map_err(|error| {
+    let content = super::read_package_json(&package_json, bridge).map_err(|error| {
         TypeTuneError::new(format!(
             "Could not read {}: {error}",
             package_json.display()
@@ -478,7 +501,7 @@ mod export_tests {
         write(&parent.join("private.json"), "{}");
         fs::create_dir_all(&app).unwrap();
         assert_eq!(
-            resolve_package_extends_path(&app, "my-config/private").unwrap(),
+            resolve_package_extends_path(&app, "my-config/private", false).unwrap(),
             parent.join("private.json").canonicalize().unwrap()
         );
 
@@ -488,7 +511,7 @@ mod export_tests {
         );
         write(&local.join("public.json"), "{}");
         assert_eq!(
-            resolve_package_extends_path(&app, "my-config/public").unwrap(),
+            resolve_package_extends_path(&app, "my-config/public", false).unwrap(),
             local.join("public.json").canonicalize().unwrap()
         );
         for (subpath, message) in [
@@ -496,17 +519,17 @@ mod export_tests {
             ("null", "null"),
             ("missing", "not found"),
         ] {
-            let error = resolve_package_extends_path(&app, &format!("my-config/{subpath}"))
+            let error = resolve_package_extends_path(&app, &format!("my-config/{subpath}"), false)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(message), "{error}");
         }
         write(&local.join("package.json"), r#"{"exports":null}"#);
-        assert!(resolve_package_extends_path(&app, "my-config/private").is_err());
+        assert!(resolve_package_extends_path(&app, "my-config/private", false).is_err());
         write(&local.join("package.json"), "{}");
         write(&local.join("private.json"), "{}");
         assert_eq!(
-            resolve_package_extends_path(&app, "my-config/private").unwrap(),
+            resolve_package_extends_path(&app, "my-config/private", false).unwrap(),
             local.join("private.json")
         );
     }
@@ -735,7 +758,7 @@ mod export_tests {
                 &project,
                 &json!({"extends":format!("{name}/{subpath}"),"files":["index.ts"]}).to_string(),
             );
-            let native = load_extending_config(&project, &mut BTreeSet::new(), true)
+            let native = load_extending_config(&project, &mut BTreeSet::new(), true, false)
                 .ok()
                 .map(|config| {
                     config

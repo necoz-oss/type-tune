@@ -98,6 +98,12 @@ Candidates begin as `[ignore]`. Mark only the ones you want as `[apply]`, and ke
 
 A `to:` path must differ from the source, use a normalized project-relative path, and end in `.ts`, `.tsx`, `.mts`, or `.cts`. It cannot be a declaration file or a file that already exists. Approved candidates from the same source file must share one destination. `review` needs an interactive terminal; editing `plan.md` directly works anywhere.
 
+For TypeScript-only projects, `--resolution-mode compiler-bridge` opts into guarded evidence from
+the project's TypeScript compiler. Use it with `scan`, `plan`, or `extract`. Apply gets the
+resolver from the plan. Native mode stays the default.
+[Compiler bridge usage and limits](docs/design/compiler-resolution-bridge.md) ·
+[Reviewable plan format](docs/design/plan-format.md)
+
 ## A small example
 
 Before, a type lives beside a feature:
@@ -135,7 +141,7 @@ That helps preserve imports through the original module, including unscanned con
 - **Vue template boundary:** templates that cannot be proven static, including dynamic expressions, inline type imports, custom delimiters, and unsupported template syntax, produce an `unresolvedVueSfc` analysis limitation even when their script is supported. Script referrers are still counted, but any move is blocked until the limitation is resolved or the component is excluded and the plan regenerated. Only a narrow static markup subset is recognized; a root `v-pre` can make literal text static. Do not exclude a component if it may depend on a moved type.
 - **Vue style boundary:** a narrow inline CSS subset with simple selectors and identifier-valued declarations is accepted, with optional `scoped`. Other styles, including functions such as `v-bind()`, external styles and preprocessors, produce the same limitation. Vue typechecks CSS `v-bind()` expressions.
 - **Vue edits stay narrow:** direct relative and alias type imports inside those script blocks can change specifier. Barrel imports, namespace imports, mixed imports that bind a symbol which is not moving, and any selected `.vue` file that cannot be analyzed are rejected before files change. Svelte, Astro, JavaScript, and external consumers are still neither counted nor rewritten.
-- **Validation:** apply and dry-run run `tsc --noEmit --project` only after a rewrite plan is accepted. If a `.vue` file changed, they also run `vue-tsc --noEmit --project` and roll back when it is missing or fails. Unchanged Vue files do not trigger `vue-tsc`; unresolved templates and styles instead block the move before validation. `tsc` does not typecheck Vue files. That pair does not replace a framework build or consumer tests. After a successful apply, review the diff and run your formatter, tests, and framework build.
+- **Validation:** Native apply and dry-run run `tsc --noEmit --project` after a rewrite plan is accepted. Compiler bridge mode validates with its guarded TypeScript host. If a `.vue` file changed, they also run `vue-tsc --noEmit --project` and roll back when it is missing or fails. Unchanged Vue files do not trigger `vue-tsc`; unresolved templates and styles instead block the move before validation. `tsc` does not typecheck Vue files. That pair does not replace a framework build or consumer tests. After a successful apply, review the diff and run your formatter, tests, and framework build.
 - **Safe review:** plans are revalidated against source changes and destination restrictions. A normal validation failure rolls the rewrite back. Dry-run writes the same files, validates them, and restores them when that process finishes normally. Forced termination and concurrent edits are outside that guarantee.
 - **Limited moves:** exported type aliases and interfaces only; `enum`, `class`, default exports, namespace merges, and advanced value-derived types are outside the current scope.
 - **Conservative formatting:** local conventions are preserved where safely possible, but formatter-clean output is not guaranteed. Review the diff and run your formatter.
