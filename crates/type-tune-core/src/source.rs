@@ -545,6 +545,16 @@ fn is_generated_source(path: &Path) -> bool {
         })
 }
 
+pub(crate) fn is_generated_path(path: &Path) -> bool {
+    is_generated_source(path)
+        || path.components().any(|component| {
+            matches!(
+                component.as_os_str().to_str(),
+                Some("generated" | "__generated__")
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, path::PathBuf};

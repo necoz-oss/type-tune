@@ -114,7 +114,7 @@ pub fn add_package_module_aliases_for_sources(
     config: &mut ProjectConfig,
     source_paths: &[PathBuf],
 ) -> Result<()> {
-    add_package_aliases(config, source_paths, false)
+    add_package_aliases(config, source_paths, true)
 }
 
 pub(crate) fn add_package_aliases(
@@ -191,7 +191,7 @@ fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig>
             if base_url.is_some() {
                 Ok(paths)
             } else {
-                resolve_path_alias_targets(&directory, paths, &project_root)
+                resolve_path_alias_targets(&directory, paths, &project_root, bridge)
             }
         })
         .transpose()?
@@ -209,7 +209,7 @@ fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig>
         &custom_conditions,
         package_require_condition,
         package_node_condition,
-        bridge,
+        true,
     )?;
     let package_module_aliases = normalize_package_module_aliases(
         package_module_aliases,
@@ -255,7 +255,7 @@ fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig>
 }
 
 // A metadata alias must not turn a source file into a configuration read.
-fn read_package_json(path: &Path, guard_metadata: bool) -> std::io::Result<String> {
+pub(crate) fn read_package_json(path: &Path, guard_metadata: bool) -> std::io::Result<String> {
     if !guard_metadata {
         return std::fs::read_to_string(path);
     }
@@ -349,12 +349,42 @@ fn resolve_path_alias_targets(
     directory: &Path,
     paths: BTreeMap<String, Vec<String>>,
     project_root: &Path,
+    bridge: bool,
 ) -> Result<BTreeMap<String, Vec<String>>> {
     paths
         .into_iter()
         .map(|(alias, targets)| {
-            resolve_patterns((directory.to_path_buf(), targets), project_root)
-                .map(|targets| (alias, targets))
+            let targets = targets
+                .iter()
+                .map(|target| {
+                    if bridge {
+                        return resolve_pattern(directory, target, project_root);
+                    }
+                    // Preserve outward targets for the Native boundary check without adding them
+                    // to the project root or the in-root module graph.
+                    let resolved = normalize_relative_path(directory, target)?;
+                    let (levels, suffix) = project_root
+                        .ancestors()
+                        .enumerate()
+                        .find_map(|(levels, ancestor)| {
+                            resolved
+                                .strip_prefix(ancestor)
+                                .ok()
+                                .map(|suffix| (levels, suffix))
+                        })
+                        .ok_or_else(|| {
+                            TypeTuneError::new(format!(
+                                "Could not locate path alias target {target:?}."
+                            ))
+                        })?;
+                    Ok(format!(
+                        "{}{}",
+                        "../".repeat(levels),
+                        suffix.to_string_lossy().replace('\\', "/")
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok((alias, targets))
         })
         .collect()
 }

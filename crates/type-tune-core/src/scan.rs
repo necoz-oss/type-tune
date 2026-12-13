@@ -18,6 +18,7 @@ mod discovery;
 mod filter;
 mod placement;
 mod referrers;
+mod resolution_boundary;
 use declarations::{scan_parsed_declarations, unsupported_dependency_diagnostics};
 use discovery::{load_tsconfig_source_files, read_project_source_pair};
 pub use filter::{
@@ -100,20 +101,22 @@ pub fn scan_tsconfig_with_generated(
 ///
 /// Returns an error when the configuration, discovery, or source reading fails.
 pub fn scan_tsconfig_project(tsconfig_path: &Path, include_generated: bool) -> Result<ProjectScan> {
-    let (files, config) = load_tsconfig_source_files(tsconfig_path, include_generated)?;
-    let (candidates, analysis_limitations) = scan_project_files_with_aliases_and_package_aliases(
-        files,
+    let (parsed, config) = parse_native_project(tsconfig_path, include_generated)?;
+    let candidates = scan_parsed_project_files_with_aliases(
+        parsed.analyzed,
         config.base_url.as_deref(),
         &config.explicit_paths,
         &config.package_aliases,
         &config.root_dirs,
         &config.module_suffixes,
+        false,
         config.preserve_path_aliases,
         node_module_specifier_extension(config.package_node_condition),
+        &parsed.limitations,
     )?;
     Ok(ProjectScan {
         candidates,
-        analysis_limitations,
+        analysis_limitations: parsed.limitations,
     })
 }
 
@@ -138,8 +141,7 @@ pub fn scan_tsconfig_with_generated_and_diagnostics(
     tsconfig_path: &Path,
     include_generated: bool,
 ) -> Result<(Vec<Candidate>, Vec<ScanDiagnostic>)> {
-    let (files, config) = load_tsconfig_source_files(tsconfig_path, include_generated)?;
-    let parsed = parse_project_files(&files)?;
+    let (parsed, config) = parse_native_project(tsconfig_path, include_generated)?;
     let writable = writable_sources(&parsed.analyzed);
     let mut diagnostics = unsupported_dependency_diagnostics(&writable);
     diagnostics.extend(limitation_diagnostics(&parsed.limitations));
@@ -156,6 +158,21 @@ pub fn scan_tsconfig_with_generated_and_diagnostics(
         &parsed.limitations,
     )?;
     Ok((candidates, diagnostics))
+}
+
+fn parse_native_project(
+    tsconfig_path: &Path,
+    include_generated: bool,
+) -> Result<(ParsedProject, crate::config::ProjectConfig)> {
+    let (files, config) = load_tsconfig_source_files(tsconfig_path, include_generated)?;
+    let parsed = parse_project_files(&files)?;
+    resolution_boundary::check_import_boundaries(
+        &files,
+        &parsed.analyzed,
+        &config,
+        include_generated,
+    )?;
+    Ok((parsed, config))
 }
 
 /// A compiler-verified scan plus the exact implementation inputs for rewriting.

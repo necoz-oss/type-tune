@@ -101,6 +101,7 @@ A `to:` path must differ from the source, use a normalized project-relative path
 For TypeScript-only projects, `--resolution-mode compiler-bridge` opts into guarded evidence from
 the project's TypeScript compiler. Use it with `scan`, `plan`, or `extract`. Apply gets the
 resolver from the plan. Native mode stays the default.
+[Native import coverage and project boundaries](docs/design/project-boundaries.md#native-import-boundary) ·
 [Compiler bridge usage and limits](docs/design/compiler-resolution-bridge.md) ·
 [Reviewable plan format](docs/design/plan-format.md)
 
