@@ -563,6 +563,55 @@ fn external_and_package_implementation_sources_are_refused() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "requires TypeScript 5.8"]
+fn resolves_peer_metadata_for_symlinked_packages_without_authorizing_implementations() {
+    let fixture = Fixture::new(Some("58"));
+    let store = "node_modules/.pnpm/declared@1.0.0_peer@1.0.0/node_modules";
+    let manifest = format!("{store}/declared/package.json");
+    let package = |types: &str| {
+        json!({
+            "name": "declared", "version": "1.0.0", "types": types,
+            "peerDependencies": { "peer": "^1.0.0" }
+        })
+    };
+    fixture.write_json(&manifest, &package("index.d.ts"));
+    fixture.write_json(
+        &format!("{store}/peer/package.json"),
+        &json!({ "name": "peer", "version": "1.0.0" }),
+    );
+    fixture.write(
+        &format!("{store}/declared/index.d.ts"),
+        "export interface External { value: string }",
+    );
+    std::os::unix::fs::symlink(
+        fixture.path().join(store).join("declared"),
+        fixture.path().join("node_modules/declared"),
+    )
+    .unwrap();
+    fixture.write(
+        "src/declaration-client.ts",
+        "import type { External } from 'declared'; export type D = External;",
+    );
+    let args = ["scan", "--format", "json"];
+    assert_eq!(
+        success(fixture.bridge(&args)).stdout,
+        success(fixture.run(&args)).stdout,
+    );
+
+    fixture.write_json(&manifest, &package("implementation.ts"));
+    fixture.write(
+        &format!("{store}/declared/implementation.ts"),
+        "export interface External { value: string }",
+    );
+    rejected_unchanged(
+        fixture.path(),
+        bridge_command(&fixture, &args),
+        "before reading it",
+    );
+}
+
+#[cfg(unix)]
+#[test]
 #[ignore = "requires TypeScript 6.0"]
 fn symlinked_packages_internal_aliases_and_disguised_sources_are_refused() {
     use std::os::unix::fs::symlink;
