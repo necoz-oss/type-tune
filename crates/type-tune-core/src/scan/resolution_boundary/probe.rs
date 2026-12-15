@@ -27,13 +27,19 @@ pub(super) struct Probe<'a> {
 impl Probe<'_> {
     pub(super) fn error(&self, reason: impl std::fmt::Display, target: &Path) -> TypeTuneError {
         TypeTuneError::new(format!(
-            "Native resolution rejected {:?} from {}: {reason} (target {}). For compiler resolution, run type-tune scan --project {} --resolution-mode compiler-bridge.",
+            "Native resolution rejected {:?} from {}: {reason} (target {}). {}",
             self.specifier,
             self.importer,
             target.to_string_lossy().replace('\\', "/"),
-            self.project_path,
+            bridge_guidance(self.project_path),
         ))
     }
+}
+
+pub(super) fn bridge_guidance(project_path: &str) -> String {
+    format!(
+        "For compiler resolution, run type-tune scan --project {project_path} --resolution-mode compiler-bridge."
+    )
 }
 
 pub(super) fn metadata(
@@ -51,26 +57,7 @@ pub(super) fn metadata(
         })),
         Err(error) if error.kind() == io::ErrorKind::NotADirectory => Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // A missing candidate is normal. A broken link on its path is not equivalent to
-            // a missing candidate and must not disappear during fallback.
-            for ancestor in path.ancestors() {
-                match fs::symlink_metadata(ancestor) {
-                    Ok(metadata) => {
-                        if metadata.file_type().is_symlink() {
-                            ancestor.canonicalize().map_err(|error| {
-                                probe.error(
-                                    format_args!("cannot resolve relevant symlink: {error}"),
-                                    ancestor,
-                                )
-                            })?;
-                        }
-                        break;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotADirectory => break,
-                    Err(error) => return Err(probe.error(error, ancestor)),
-                }
-            }
+            verify_missing_candidate_path(path, probe)?;
             Ok(None)
         }
         Err(error) => Err(probe.error(error, path)),
@@ -79,6 +66,30 @@ pub(super) fn metadata(
         cache.insert(path.to_path_buf(), *value);
     }
     result
+}
+
+/// A missing candidate is normal. A broken link on its path is not equivalent and must not
+/// disappear during fallback.
+fn verify_missing_candidate_path(path: &Path, probe: Probe<'_>) -> Result<()> {
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    ancestor.canonicalize().map_err(|error| {
+                        probe.error(
+                            format_args!("cannot resolve relevant symlink: {error}"),
+                            ancestor,
+                        )
+                    })?;
+                }
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotADirectory => break,
+            Err(error) => return Err(probe.error(error, ancestor)),
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn package_metadata(
