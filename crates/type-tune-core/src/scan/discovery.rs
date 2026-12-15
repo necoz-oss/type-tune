@@ -461,7 +461,7 @@ fn expand_imported_project_files(
         else {
             continue;
         };
-        for specifier in analyzed.parsed.module_specifiers() {
+        for specifier in analyzed.parsed.dependency_specifiers() {
             let resolved = resolve_relative_module_with_options(
                 source_path.as_str(),
                 specifier,

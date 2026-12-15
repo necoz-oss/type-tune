@@ -153,6 +153,8 @@ pub struct ParsedSource {
     pub re_exports: Vec<ParsedReExport>,
     /// Same-file class, enum, or namespace names that cannot move as type dependencies.
     pub unsupported_type_names: BTreeSet<String>,
+    /// Literal dependency specifiers that have no rewrite binding.
+    pub unbound_module_specifiers: BTreeSet<String>,
 }
 
 impl ParsedSource {
@@ -173,6 +175,11 @@ impl ParsedSource {
                     .iter()
                     .map(|export| export.module_specifier.as_str()),
             )
+    }
+
+    pub(crate) fn dependency_specifiers(&self) -> impl Iterator<Item = &str> {
+        self.module_specifiers()
+            .chain(self.unbound_module_specifiers.iter().map(String::as_str))
     }
 }
 
@@ -311,6 +318,24 @@ fn parsed_source_from_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedSour
         source.as_bytes(),
         &mut unsupported_type_names,
     );
+    let mut unbound_module_specifiers = BTreeSet::new();
+    imports::collect_unbound_module_specifiers(
+        tree.root_node(),
+        source.as_bytes(),
+        &mut unbound_module_specifiers,
+    );
+    for specifier in imports
+        .iter()
+        .map(|import| &import.module_specifier)
+        .chain(
+            inline_type_imports
+                .iter()
+                .map(|import| &import.module_specifier),
+        )
+        .chain(re_exports.iter().map(|export| &export.module_specifier))
+    {
+        unbound_module_specifiers.remove(specifier);
+    }
     ParsedSource {
         declarations,
         import_analysis: ParsedImportAnalysis {
@@ -320,6 +345,7 @@ fn parsed_source_from_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedSour
         },
         re_exports,
         unsupported_type_names,
+        unbound_module_specifiers,
     }
 }
 

@@ -68,6 +68,11 @@ SFCs, project references or virtual sources. TypeScript program membership canno
 template or style coverage. Native Vue limitations, including `unresolvedVueSfc`, continue to
 gate supported moves. [Compiler bridge scope](../design/compiler-resolution-bridge.md)
 
+Native checks TypeScript dependencies in the SFC scripts it can analyze for external
+implementation targets. Vue template and style coverage still depends on the existing SFC
+checks. Nuxt-generated virtual modules and configurations with project references can require
+framework-specific evidence. [Native import boundary](../design/project-boundaries.md#native-import-boundary)
+
 ## Reproduce
 
 ```sh

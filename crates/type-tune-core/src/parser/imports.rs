@@ -1,8 +1,40 @@
 //! Collect static and inline type imports from TypeScript syntax trees.
 
+use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 use super::{ParsedImport, ParsedInlineTypeImport, first_string_child};
+
+pub(super) fn collect_unbound_module_specifiers(
+    node: Node<'_>,
+    source: &[u8],
+    specifiers: &mut BTreeSet<String>,
+) {
+    let literal = match node.kind() {
+        "import_statement" | "export_statement" | "import_require_clause" => {
+            node.child_by_field_name("source")
+        }
+        "call_expression"
+            if node
+                .child_by_field_name("function")
+                .is_some_and(|fun| fun.kind() == "import") =>
+        {
+            node.child_by_field_name("arguments")
+                .and_then(|arguments| arguments.named_child(0))
+        }
+        _ => None,
+    };
+    if let Some(literal) = literal
+        && literal.kind() == "string"
+        && let Ok(text) = literal.utf8_text(source)
+    {
+        specifiers.insert(text.trim_matches(['\'', '"']).to_owned());
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_unbound_module_specifiers(child, source, specifiers);
+    }
+}
 
 struct ImportStatementContext<'a> {
     module_specifier: &'a str,

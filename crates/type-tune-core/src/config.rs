@@ -49,6 +49,8 @@ impl ExtendsPaths {
 #[derive(Debug, Clone, Default, Deserialize)]
 struct CompilerOptions {
     module: Option<String>,
+    #[serde(rename = "moduleResolution")]
+    module_resolution: Option<String>,
     #[serde(rename = "baseUrl")]
     base_url: Option<String>,
     #[serde(rename = "outDir")]
@@ -61,6 +63,12 @@ struct CompilerOptions {
     module_suffixes: Option<Vec<String>>,
     #[serde(rename = "customConditions")]
     custom_conditions: Option<Vec<String>>,
+    #[serde(rename = "allowJs")]
+    allow_js: Option<bool>,
+    #[serde(rename = "resolveJsonModule")]
+    resolve_json_module: Option<bool>,
+    #[serde(rename = "maxNodeModuleJsDepth")]
+    max_node_module_js_depth: Option<u32>,
     paths: Option<BTreeMap<String, Vec<String>>>,
 }
 
@@ -100,6 +108,64 @@ pub struct ProjectConfig {
     pub package_require_condition: bool,
     /// Whether Node16, Node18, Node20, or NodeNext package resolution selects `node`.
     pub package_node_condition: bool,
+    /// Whether JavaScript files can be TypeScript program members.
+    pub allow_js: bool,
+    /// Declared `resolveJsonModule` value. `None` means the option was omitted.
+    pub resolve_json_module: Option<bool>,
+    /// Effective TypeScript `moduleResolution` mode, when declared.
+    pub module_resolution: Option<String>,
+    /// Depth of `node_modules` JavaScript that TypeScript may pull into the program.
+    pub max_node_module_js_depth: u32,
+    /// Selected configuration path, project-relative when possible.
+    pub project_path: String,
+}
+
+impl ProjectConfig {
+    /// Whether Native must treat JSON module targets as potential program members.
+    ///
+    /// TypeScript 6.0.3 evidence:
+    /// - `resolveJsonModule: true` always lists resolved `.json` files.
+    /// - `resolveJsonModule: false` never lists them.
+    /// - When omitted, bundler / Node16+ / default-for-`module: esnext` still list them, while
+    ///   classic/`node10` leave them out.
+    #[must_use]
+    pub fn json_may_be_program_member(&self) -> bool {
+        match self.resolve_json_module {
+            Some(true) => true,
+            Some(false) => false,
+            None => !matches!(
+                self.module_resolution.as_deref(),
+                Some(value) if value.eq_ignore_ascii_case("node10")
+                    || value.eq_ignore_ascii_case("node")
+                    || value.eq_ignore_ascii_case("classic")
+            ),
+        }
+    }
+
+    /// Whether a JavaScript file may be a TypeScript program member under this config.
+    ///
+    /// Relative and non-`node_modules` JavaScript become members when `allowJs` is set.
+    /// JavaScript under a `node_modules` segment additionally requires `maxNodeModuleJsDepth > 0`.
+    #[must_use]
+    pub fn javascript_may_be_program_member(&self, path: &Path) -> bool {
+        if !self.allow_js {
+            return false;
+        }
+        if path_has_node_modules_component(path) {
+            self.max_node_module_js_depth > 0
+        } else {
+            true
+        }
+    }
+}
+
+fn path_has_node_modules_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name == "node_modules")
+    })
 }
 
 /// Adds package module aliases for the package scopes containing source paths.
@@ -114,7 +180,7 @@ pub fn add_package_module_aliases_for_sources(
     config: &mut ProjectConfig,
     source_paths: &[PathBuf],
 ) -> Result<()> {
-    add_package_aliases(config, source_paths, false)
+    add_package_aliases(config, source_paths, true)
 }
 
 pub(crate) fn add_package_aliases(
@@ -191,7 +257,7 @@ fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig>
             if base_url.is_some() {
                 Ok(paths)
             } else {
-                resolve_path_alias_targets(&directory, paths, &project_root)
+                resolve_path_alias_targets(&directory, paths, &project_root, bridge)
             }
         })
         .transpose()?
@@ -209,7 +275,7 @@ fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig>
         &custom_conditions,
         package_require_condition,
         package_node_condition,
-        bridge,
+        true,
     )?;
     let package_module_aliases = normalize_package_module_aliases(
         package_module_aliases,
@@ -251,11 +317,20 @@ fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig>
         custom_conditions,
         package_require_condition,
         package_node_condition,
+        allow_js: compiler_options.allow_js.unwrap_or(false),
+        resolve_json_module: compiler_options.resolve_json_module,
+        module_resolution: compiler_options.module_resolution,
+        max_node_module_js_depth: compiler_options.max_node_module_js_depth.unwrap_or(0),
+        project_path: tsconfig_path
+            .strip_prefix(&project_root)
+            .unwrap_or(&tsconfig_path)
+            .to_string_lossy()
+            .replace('\\', "/"),
     })
 }
 
 // A metadata alias must not turn a source file into a configuration read.
-fn read_package_json(path: &Path, guard_metadata: bool) -> std::io::Result<String> {
+pub(crate) fn read_package_json(path: &Path, guard_metadata: bool) -> std::io::Result<String> {
     if !guard_metadata {
         return std::fs::read_to_string(path);
     }
@@ -294,6 +369,7 @@ struct LoadedConfig {
 #[derive(Debug, Clone, Default)]
 struct LoadedCompilerOptions {
     module: Option<String>,
+    module_resolution: Option<String>,
     base_url: Option<(PathBuf, String)>,
     out_dir: Option<(PathBuf, String)>,
     declaration_dir: Option<(PathBuf, String)>,
@@ -301,6 +377,9 @@ struct LoadedCompilerOptions {
     root_dirs: Option<(PathBuf, Vec<String>)>,
     module_suffixes: Option<Vec<String>>,
     custom_conditions: Option<Vec<String>>,
+    allow_js: Option<bool>,
+    resolve_json_module: Option<bool>,
+    max_node_module_js_depth: Option<u32>,
 }
 
 fn project_exclude_patterns(
@@ -349,12 +428,42 @@ fn resolve_path_alias_targets(
     directory: &Path,
     paths: BTreeMap<String, Vec<String>>,
     project_root: &Path,
+    bridge: bool,
 ) -> Result<BTreeMap<String, Vec<String>>> {
     paths
         .into_iter()
         .map(|(alias, targets)| {
-            resolve_patterns((directory.to_path_buf(), targets), project_root)
-                .map(|targets| (alias, targets))
+            let targets = targets
+                .iter()
+                .map(|target| {
+                    if bridge {
+                        return resolve_pattern(directory, target, project_root);
+                    }
+                    // Preserve outward targets for the Native boundary check without adding them
+                    // to the project root or the in-root module graph.
+                    let resolved = normalize_relative_path(directory, target)?;
+                    let (levels, suffix) = project_root
+                        .ancestors()
+                        .enumerate()
+                        .find_map(|(levels, ancestor)| {
+                            resolved
+                                .strip_prefix(ancestor)
+                                .ok()
+                                .map(|suffix| (levels, suffix))
+                        })
+                        .ok_or_else(|| {
+                            TypeTuneError::new(format!(
+                                "Could not locate path alias target {target:?}."
+                            ))
+                        })?;
+                    Ok(format!(
+                        "{}{}",
+                        "../".repeat(levels),
+                        suffix.to_string_lossy().replace('\\', "/")
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok((alias, targets))
         })
         .collect()
 }

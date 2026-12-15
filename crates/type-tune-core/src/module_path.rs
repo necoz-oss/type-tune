@@ -62,7 +62,7 @@ pub fn resolve_relative_module_with_options(
     })
 }
 
-fn relative_module_base(referrer_path: &str, specifier: &str) -> Option<String> {
+pub(crate) fn relative_module_base(referrer_path: &str, specifier: &str) -> Option<String> {
     if !is_relative_module_specifier(specifier) {
         return None;
     }
@@ -105,7 +105,7 @@ fn resolve_module_base_with_suffixes(
         })
 }
 
-fn apply_module_suffix(base: &str, suffix: &str) -> String {
+pub(crate) fn apply_module_suffix(base: &str, suffix: &str) -> String {
     for extension in [
         ".d.mts", ".d.cts", ".d.tsx", ".d.ts", ".mts", ".cts", ".tsx", ".ts", ".mjs", ".cjs",
         ".jsx", ".js",
@@ -133,15 +133,7 @@ fn resolve_path_alias_with_module_suffixes(
     known_paths: &HashSet<String>,
     module_suffixes: &[String],
 ) -> Option<String> {
-    let (_, star_value, targets) = paths
-        .iter()
-        .filter_map(|(alias, targets)| {
-            match_target_pattern(specifier, alias)
-                .map(|star_value| (alias.find('*').unwrap_or(usize::MAX), star_value, targets))
-        })
-        .max_by_key(|(specificity, _, _)| *specificity)?;
-    for target in targets {
-        let base = apply_alias_pattern(target, star_value);
+    for base in path_alias_bases(specifier, paths) {
         if let Some(candidate) =
             resolve_module_base_with_suffixes(&base, known_paths, module_suffixes)
         {
@@ -151,13 +143,32 @@ fn resolve_path_alias_with_module_suffixes(
     None
 }
 
+pub(crate) fn path_alias_bases(
+    specifier: &str,
+    paths: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let best = paths
+        .iter()
+        .filter_map(|(alias, targets)| {
+            match_target_pattern(specifier, alias)
+                .map(|star_value| (alias.find('*').unwrap_or(usize::MAX), star_value, targets))
+        })
+        .max_by_key(|(specificity, _, _)| *specificity);
+    best.map_or_else(Vec::new, |(_, star, targets)| {
+        targets
+            .iter()
+            .map(|target| apply_alias_pattern(target, star))
+            .collect()
+    })
+}
+
 fn module_candidates(base: &str) -> Vec<String> {
     let mut candidates = module_file_candidates(base);
     candidates.extend(module_index_candidates(base));
     candidates
 }
 
-fn module_file_candidates(base: &str) -> Vec<String> {
+pub(crate) fn module_file_candidates(base: &str) -> Vec<String> {
     let jsx_candidates = base.strip_suffix(".jsx").map(|stem| {
         vec![
             format!("{stem}.tsx"),
@@ -193,7 +204,7 @@ fn module_file_candidates(base: &str) -> Vec<String> {
     candidates
 }
 
-fn module_index_candidates(base: &str) -> Vec<String> {
+pub(crate) fn module_index_candidates(base: &str) -> Vec<String> {
     let (base, extensions) = match base
         .strip_suffix(".mjs")
         .map(|base| (base, [".mts", ".d.mts"]))
@@ -278,26 +289,33 @@ pub fn resolve_scoped_path_alias_with_base_url_and_module_suffixes(
         module_suffixes,
     )
     .or_else(|| {
-        package_aliases
-            .iter()
-            .filter(|(scope, _)| {
-                *scope == "."
-                    || referrer_path == scope.as_str()
-                    || referrer_path
-                        .strip_prefix(scope.as_str())
-                        .is_some_and(|suffix| suffix.starts_with('/'))
-            })
-            .max_by_key(|(scope, _)| scope.len())
-            .and_then(|(_, aliases)| {
-                resolve_path_alias_with_base_url_and_module_suffixes(
-                    module_specifier,
-                    base_url,
-                    aliases,
-                    known_paths,
-                    module_suffixes,
-                )
-            })
+        scoped_package_aliases(referrer_path, package_aliases).and_then(|aliases| {
+            resolve_path_alias_with_base_url_and_module_suffixes(
+                module_specifier,
+                base_url,
+                aliases,
+                known_paths,
+                module_suffixes,
+            )
+        })
     })
+}
+
+pub(crate) fn scoped_package_aliases<'a>(
+    referrer_path: &str,
+    package_aliases: &'a PackageAliasScopes,
+) -> Option<&'a BTreeMap<String, Vec<String>>> {
+    package_aliases
+        .iter()
+        .filter(|(scope, _)| {
+            *scope == "."
+                || referrer_path == scope.as_str()
+                || referrer_path
+                    .strip_prefix(scope.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+        .max_by_key(|(scope, _)| scope.len())
+        .map(|(_, aliases)| aliases)
 }
 
 fn resolve_base_url_module_specifier(

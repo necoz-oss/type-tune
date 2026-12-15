@@ -10,6 +10,13 @@ type-tune apply --plan .type-tune/plan.json --markdown .type-tune/plan.md --dry-
 
 Install TypeScript under the project's `node_modules` or an ancestor's `node_modules` and put Node on `PATH`. `TYPE_TUNE_NODE` can point to its executable. Missing dependencies, unsupported configurations, malformed responses, and incomplete evidence stop the command with an error. Bridge mode never falls back to native resolution.
 
+Native checks the boundary for concrete implementation targets it can discover and follows
+supported declaration dependencies. Select Compiler Bridge when a TypeScript-only project
+requires evidence for conditional package selection or other compiler-specific resolution.
+A Native scan does not establish TypeScript program equivalence. Both modes reject unauthorized
+implementations, including those reached through a declaration dependency.
+[Native coverage and limits](project-boundaries.md#native-import-boundary)
+
 ## Source and process boundaries
 
 The canonical directory of the selected JSON config bounds implementation sources. If Rust config inheritance would widen that boundary, the bridge refuses the project. Rust authorizes regular, UTF-8 `.ts` and `.tsx` implementation sources with canonical identities inside that directory. Source symlinks, implementation files under dependency directories such as `node_modules`, and virtual identities are refused. Generated implementations are excluded as configured roots by default. An import that reaches one requires `--include-generated`.
