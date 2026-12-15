@@ -102,6 +102,7 @@ pub(super) fn load_extending_config(
             .compiler_options
             .map(|options| LoadedCompilerOptions {
                 module: options.module,
+                module_resolution: options.module_resolution,
                 base_url: options.base_url.map(|value| (directory.clone(), value)),
                 out_dir: options.out_dir.map(|value| (directory.clone(), value)),
                 declaration_dir: options
@@ -113,6 +114,7 @@ pub(super) fn load_extending_config(
                 custom_conditions: options.custom_conditions,
                 allow_js: options.allow_js,
                 resolve_json_module: options.resolve_json_module,
+                max_node_module_js_depth: options.max_node_module_js_depth,
             }),
     };
     let Some(extends_paths) = config.extends_paths else {
@@ -465,6 +467,7 @@ fn merge_configs(parent: LoadedConfig, child: LoadedConfig) -> LoadedConfig {
         compiler_options: match (parent.compiler_options, child.compiler_options) {
             (Some(parent), Some(child)) => Some(LoadedCompilerOptions {
                 module: child.module.or(parent.module),
+                module_resolution: child.module_resolution.or(parent.module_resolution),
                 base_url: child.base_url.or(parent.base_url),
                 out_dir: child.out_dir.or(parent.out_dir),
                 declaration_dir: child.declaration_dir.or(parent.declaration_dir),
@@ -474,6 +477,9 @@ fn merge_configs(parent: LoadedConfig, child: LoadedConfig) -> LoadedConfig {
                 custom_conditions: child.custom_conditions.or(parent.custom_conditions),
                 allow_js: child.allow_js.or(parent.allow_js),
                 resolve_json_module: child.resolve_json_module.or(parent.resolve_json_module),
+                max_node_module_js_depth: child
+                    .max_node_module_js_depth
+                    .or(parent.max_node_module_js_depth),
             }),
             (Some(parent), None) => Some(parent),
             (None, Some(child)) => Some(child),

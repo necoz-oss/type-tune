@@ -49,6 +49,8 @@ impl ExtendsPaths {
 #[derive(Debug, Clone, Default, Deserialize)]
 struct CompilerOptions {
     module: Option<String>,
+    #[serde(rename = "moduleResolution")]
+    module_resolution: Option<String>,
     #[serde(rename = "baseUrl")]
     base_url: Option<String>,
     #[serde(rename = "outDir")]
@@ -65,6 +67,8 @@ struct CompilerOptions {
     allow_js: Option<bool>,
     #[serde(rename = "resolveJsonModule")]
     resolve_json_module: Option<bool>,
+    #[serde(rename = "maxNodeModuleJsDepth")]
+    max_node_module_js_depth: Option<u32>,
     paths: Option<BTreeMap<String, Vec<String>>>,
 }
 
@@ -106,10 +110,62 @@ pub struct ProjectConfig {
     pub package_node_condition: bool,
     /// Whether JavaScript files can be TypeScript program members.
     pub allow_js: bool,
-    /// Whether JSON modules can be TypeScript program members.
-    pub resolve_json_module: bool,
+    /// Declared `resolveJsonModule` value. `None` means the option was omitted.
+    pub resolve_json_module: Option<bool>,
+    /// Effective TypeScript `moduleResolution` mode, when declared.
+    pub module_resolution: Option<String>,
+    /// Depth of `node_modules` JavaScript that TypeScript may pull into the program.
+    pub max_node_module_js_depth: u32,
     /// Selected configuration path, project-relative when possible.
     pub project_path: String,
+}
+
+impl ProjectConfig {
+    /// Whether Native must treat JSON module targets as potential program members.
+    ///
+    /// TypeScript 6.0.3 evidence:
+    /// - `resolveJsonModule: true` always lists resolved `.json` files.
+    /// - `resolveJsonModule: false` never lists them.
+    /// - When omitted, bundler / Node16+ / default-for-`module: esnext` still list them, while
+    ///   classic/`node10` leave them out.
+    #[must_use]
+    pub fn json_may_be_program_member(&self) -> bool {
+        match self.resolve_json_module {
+            Some(true) => true,
+            Some(false) => false,
+            None => !matches!(
+                self.module_resolution.as_deref(),
+                Some(value) if value.eq_ignore_ascii_case("node10")
+                    || value.eq_ignore_ascii_case("node")
+                    || value.eq_ignore_ascii_case("classic")
+            ),
+        }
+    }
+
+    /// Whether a JavaScript file may be a TypeScript program member under this config.
+    ///
+    /// Relative and non-`node_modules` JavaScript become members when `allowJs` is set.
+    /// JavaScript under a `node_modules` segment additionally requires `maxNodeModuleJsDepth > 0`.
+    #[must_use]
+    pub fn javascript_may_be_program_member(&self, path: &Path) -> bool {
+        if !self.allow_js {
+            return false;
+        }
+        if path_has_node_modules_component(path) {
+            self.max_node_module_js_depth > 0
+        } else {
+            true
+        }
+    }
+}
+
+fn path_has_node_modules_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name == "node_modules")
+    })
 }
 
 /// Adds package module aliases for the package scopes containing source paths.
@@ -262,7 +318,9 @@ fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig>
         package_require_condition,
         package_node_condition,
         allow_js: compiler_options.allow_js.unwrap_or(false),
-        resolve_json_module: compiler_options.resolve_json_module.unwrap_or(false),
+        resolve_json_module: compiler_options.resolve_json_module,
+        module_resolution: compiler_options.module_resolution,
+        max_node_module_js_depth: compiler_options.max_node_module_js_depth.unwrap_or(0),
         project_path: tsconfig_path
             .strip_prefix(&project_root)
             .unwrap_or(&tsconfig_path)
@@ -311,6 +369,7 @@ struct LoadedConfig {
 #[derive(Debug, Clone, Default)]
 struct LoadedCompilerOptions {
     module: Option<String>,
+    module_resolution: Option<String>,
     base_url: Option<(PathBuf, String)>,
     out_dir: Option<(PathBuf, String)>,
     declaration_dir: Option<(PathBuf, String)>,
@@ -320,6 +379,7 @@ struct LoadedCompilerOptions {
     custom_conditions: Option<Vec<String>>,
     allow_js: Option<bool>,
     resolve_json_module: Option<bool>,
+    max_node_module_js_depth: Option<u32>,
 }
 
 fn project_exclude_patterns(

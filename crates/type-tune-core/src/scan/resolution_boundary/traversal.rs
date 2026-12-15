@@ -258,9 +258,11 @@ impl Boundary<'_> {
 
     /// Decide whether an on-disk file that missed TypeScript source probes is safe.
     ///
-    /// Under `allowJs` / `resolveJsonModule`, JS and JSON can be program members. Otherwise
-    /// application importers may leave them opaque. Package entry opacity is separate.
-    fn accept_existing_file(
+    /// Used for both relative/alias probes and package entry targets.
+    ///
+    /// JavaScript and JSON use the same authorization policy as direct imports: potential program
+    /// members must be authorized; otherwise application importers may leave them opaque.
+    pub(super) fn accept_existing_file(
         &mut self,
         path: &Path,
         metadata: ProbeMetadata,
@@ -271,7 +273,7 @@ impl Boundary<'_> {
             return Ok(false);
         }
         if is_javascript(path) {
-            return if self.config.allow_js {
+            return if self.config.javascript_may_be_program_member(path) {
                 self.check_source(path, metadata, probe)?;
                 Ok(true)
             } else {
@@ -279,7 +281,7 @@ impl Boundary<'_> {
             };
         }
         if is_json_module(path) {
-            return if self.config.resolve_json_module {
+            return if self.config.json_may_be_program_member() {
                 self.reject_json_module(path, probe)
             } else {
                 Ok(opaque_application_hit(from_declaration))

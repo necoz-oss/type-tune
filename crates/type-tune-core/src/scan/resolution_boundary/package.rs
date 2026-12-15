@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{
     Boundary,
-    identity::{is_declaration, is_source, lexical},
+    identity::{is_declaration, lexical},
     probe::{self, Probe},
 };
 use crate::Result;
@@ -203,9 +203,8 @@ impl Boundary<'_> {
             }
             return self.check_candidates(&path, module_index_candidates, probe);
         }
-        // Non-source package entries stay opaque for application importers. TypeScript may
-        // resolve them without making them program members Native must authorize.
-        Ok(!from_declaration && !is_source(&path) && metadata.is_file)
+        // Package JS/JSON entries use the same authorization policy as direct imports.
+        self.accept_existing_file(&path, metadata, from_declaration, probe)
     }
 
     pub(super) fn metadata(

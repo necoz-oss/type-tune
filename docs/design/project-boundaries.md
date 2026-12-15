@@ -31,13 +31,19 @@ and target. Implementation probes use filesystem metadata. A source symlink, a b
 link, or implementation code found under an unselected `node_modules` directory also stops the
 scan. A detected import of an in-root generated implementation requires `--include-generated`.
 
-When `allowJs` is enabled, existing `.js` / `.jsx` / `.mjs` / `.cjs` targets are treated as
-implementation members and must satisfy the same project-boundary and analysis-set checks.
-Without `allowJs`, those files may remain opaque for application importers after a successful
-resolution hit. When `resolveJsonModule` is enabled, JSON module targets are never treated as
-safely opaque: external JSON is rejected at the boundary, and in-project JSON requires compiler
-evidence. Package `main` and similar non-source entry files stay intentionally opaque because
-TypeScript can resolve them without making them program members Native authorizes.
+When `allowJs` is enabled, existing `.js` / `.jsx` / `.mjs` / `.cjs` targets outside
+`node_modules` are treated as implementation members and must satisfy the same project-boundary
+and analysis-set checks. JavaScript under a `node_modules` segment becomes a program member only
+when `maxNodeModuleJsDepth` is greater than zero; otherwise it may remain opaque even with
+`allowJs`. Without `allowJs`, those files may remain opaque for application importers after a
+successful resolution hit.
+
+JSON module targets follow TypeScript membership evidence: `resolveJsonModule: true` always
+authorizes them; `resolveJsonModule: false` leaves them opaque; when the option is omitted,
+bundler / Node16+ / default-for-`module: esnext` still treat resolved `.json` as members while
+classic/`node10` do not. Authorized JSON is never safely opaque: external JSON is rejected at the
+boundary, and in-project JSON requires compiler evidence. Package `main`, `exports`, and exact
+subpath entries that resolve to JavaScript or JSON use this same policy as direct imports.
 
 Native can read reachable `.d.ts`, `.d.mts`, and `.d.cts` dependencies outside the root when
 both the requested and canonical paths identify declarations. These dependencies supply types

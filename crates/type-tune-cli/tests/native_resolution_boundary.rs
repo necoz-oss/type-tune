@@ -659,6 +659,263 @@ fn resolve_json_module_rejects_external_and_in_project_json_targets() {
             "JSON module dependency requires compiler resolution",
         ],
     );
+
+    // Omitted resolveJsonModule under bundler still lists JSON in TypeScript 6.0.3.
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts"],"compilerOptions":{"module":"esnext","moduleResolution":"bundler"}}"#,
+    );
+    assert_rejected(
+        &workspace,
+        &["scan", "--format", "json"],
+        &[
+            "src/main.ts",
+            "\"./data.json\"",
+            "JSON module dependency requires compiler resolution",
+        ],
+    );
+
+    // Explicit false leaves JSON opaque even under bundler.
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts"],"compilerOptions":{"resolveJsonModule":false,"module":"esnext","moduleResolution":"bundler"}}"#,
+    );
+    let before = snapshot(workspace.root());
+    let result = workspace.run(&["scan", "--format", "json"]);
+    assert_success(&result);
+    assert_eq!(snapshot(workspace.root()), before);
+}
+
+fn package_js_entry_case(options: &str, manifest: &str, specifier: &str) -> Workspace {
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        &format!(r#"{{"files":["src/main.ts"],"compilerOptions":{options}}}"#),
+    );
+    workspace.write(
+        "project/src/main.ts",
+        &format!("import {{ value }} from {specifier:?}; export type Local = typeof value;\n"),
+    );
+    workspace.write("node_modules/external-pkg/package.json", manifest);
+    workspace.write(
+        "node_modules/external-pkg/index.js",
+        "export const value = 1;\n",
+    );
+    workspace.write(
+        "node_modules/external-pkg/nested.js",
+        "export const value = 2;\n",
+    );
+    workspace
+}
+
+fn package_json_entry_case(options: &str, manifest: &str, specifier: &str) -> Workspace {
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        &format!(r#"{{"files":["src/main.ts"],"compilerOptions":{options}}}"#),
+    );
+    workspace.write(
+        "project/src/main.ts",
+        &format!("import data from {specifier:?}; export type Local = typeof data;\n"),
+    );
+    workspace.write("node_modules/external-pkg/package.json", manifest);
+    workspace.write("node_modules/external-pkg/data.json", "{\"value\":1}\n");
+    workspace.write("node_modules/external-pkg/nested.json", "{\"value\":2}\n");
+    workspace
+}
+
+#[test]
+fn package_js_entries_stay_opaque_without_node_modules_js_depth() {
+    for (options, manifest, specifier) in [
+        (
+            r#"{"module":"esnext","moduleResolution":"bundler","allowJs":false,"noEmit":true}"#,
+            r#"{"main":"./index.js"}"#,
+            "external-pkg",
+        ),
+        (
+            r#"{"module":"esnext","moduleResolution":"bundler","allowJs":true,"noEmit":true}"#,
+            r#"{"main":"./index.js"}"#,
+            "external-pkg",
+        ),
+        (
+            r#"{"module":"esnext","moduleResolution":"bundler","allowJs":true,"noEmit":true}"#,
+            r#"{"exports":{".":{"import":"./index.js"}}}"#,
+            "external-pkg",
+        ),
+        (
+            r#"{"module":"esnext","moduleResolution":"bundler","allowJs":true,"noEmit":true}"#,
+            r#"{"exports":{"./nested":"./nested.js"}}"#,
+            "external-pkg/nested",
+        ),
+    ] {
+        let workspace = package_js_entry_case(options, manifest, specifier);
+        let before = snapshot(workspace.root());
+        let result = workspace.run(&["scan", "--format", "json"]);
+        assert_success(&result);
+        assert_eq!(snapshot(workspace.root()), before, "{options} {manifest}");
+    }
+}
+
+#[test]
+fn package_js_entries_require_authorization_when_node_modules_js_depth_allows_membership() {
+    for (manifest, specifier, target) in [
+        (
+            r#"{"main":"./index.js"}"#,
+            "external-pkg",
+            "/external-pkg/index.js",
+        ),
+        (
+            r#"{"exports":{".":{"import":"./index.js"}}}"#,
+            "external-pkg",
+            "/external-pkg/index.js",
+        ),
+        (
+            r#"{"exports":{"./nested":"./nested.js"}}"#,
+            "external-pkg/nested",
+            "/external-pkg/nested.js",
+        ),
+    ] {
+        let workspace = package_js_entry_case(
+            r#"{"module":"esnext","moduleResolution":"bundler","allowJs":true,"maxNodeModuleJsDepth":1,"noEmit":true}"#,
+            manifest,
+            specifier,
+        );
+        assert_rejected(
+            &workspace,
+            &["scan", "--format", "json"],
+            &[
+                "src/main.ts",
+                specifier,
+                target,
+                "outside the project boundary",
+            ],
+        );
+    }
+
+    let workspace = package_js_entry_case(
+        r#"{"module":"esnext","moduleResolution":"bundler","allowJs":true,"maxNodeModuleJsDepth":1,"noEmit":true}"#,
+        r#"{"main":"./index.js"}"#,
+        "external-pkg",
+    );
+    workspace.write(
+        "project/node_modules/external-pkg/package.json",
+        r#"{"main":"./index.js"}"#,
+    );
+    workspace.write(
+        "project/node_modules/external-pkg/index.js",
+        "export const value = 1;\n",
+    );
+    // Prefer the project-local install once present.
+    assert_rejected(
+        &workspace,
+        &["scan", "--format", "json"],
+        &[
+            "src/main.ts",
+            "external-pkg",
+            "/node_modules/external-pkg/index.js",
+            "JavaScript implementation requires compiler resolution",
+        ],
+    );
+}
+
+#[test]
+fn package_json_entries_follow_resolve_json_module_membership() {
+    for (manifest, specifier, target) in [
+        (
+            r#"{"main":"./data.json"}"#,
+            "external-pkg",
+            "/external-pkg/data.json",
+        ),
+        (
+            r#"{"exports":{".":"./data.json"}}"#,
+            "external-pkg",
+            "/external-pkg/data.json",
+        ),
+        (
+            r#"{"exports":{"./nested":"./nested.json"}}"#,
+            "external-pkg/nested",
+            "/external-pkg/nested.json",
+        ),
+    ] {
+        let workspace = package_json_entry_case(
+            r#"{"module":"esnext","moduleResolution":"bundler","resolveJsonModule":true,"noEmit":true}"#,
+            manifest,
+            specifier,
+        );
+        assert_rejected(
+            &workspace,
+            &["scan", "--format", "json"],
+            &[
+                "src/main.ts",
+                specifier,
+                target,
+                "JSON module resolves outside the project boundary",
+            ],
+        );
+
+        // Omitted resolveJsonModule under bundler still authorizes package JSON.
+        let workspace = package_json_entry_case(
+            r#"{"module":"esnext","moduleResolution":"bundler","noEmit":true}"#,
+            manifest,
+            specifier,
+        );
+        assert_rejected(
+            &workspace,
+            &["scan", "--format", "json"],
+            &[
+                "src/main.ts",
+                specifier,
+                target,
+                "JSON module resolves outside the project boundary",
+            ],
+        );
+
+        // Explicit false preserves opaque runtime JSON dependencies.
+        let workspace = package_json_entry_case(
+            r#"{"module":"esnext","moduleResolution":"bundler","resolveJsonModule":false,"noEmit":true}"#,
+            manifest,
+            specifier,
+        );
+        let before = snapshot(workspace.root());
+        let result = workspace.run(&["scan", "--format", "json"]);
+        assert_success(&result);
+        assert_eq!(snapshot(workspace.root()), before);
+
+        // node10 without resolveJsonModule also leaves package JSON opaque.
+        let workspace = package_json_entry_case(
+            r#"{"module":"commonjs","moduleResolution":"node10","ignoreDeprecations":"6.0","noEmit":true}"#,
+            manifest,
+            specifier,
+        );
+        let before = snapshot(workspace.root());
+        let result = workspace.run(&["scan", "--format", "json"]);
+        assert_success(&result);
+        assert_eq!(snapshot(workspace.root()), before);
+    }
+
+    let workspace = package_json_entry_case(
+        r#"{"module":"esnext","moduleResolution":"bundler","resolveJsonModule":true,"noEmit":true}"#,
+        r#"{"main":"./data.json"}"#,
+        "external-pkg",
+    );
+    workspace.write(
+        "project/node_modules/external-pkg/package.json",
+        r#"{"main":"./data.json"}"#,
+    );
+    workspace.write(
+        "project/node_modules/external-pkg/data.json",
+        "{\"value\":1}\n",
+    );
+    assert_rejected(
+        &workspace,
+        &["scan", "--format", "json"],
+        &[
+            "src/main.ts",
+            "external-pkg",
+            "/node_modules/external-pkg/data.json",
+            "JSON module dependency requires compiler resolution",
+        ],
+    );
 }
 
 #[test]
@@ -964,4 +1221,74 @@ fn typescript_lists_the_implementation_and_declaration_members_of_the_boundary_f
         "import data from '../../outside.json';\nexport type Local = typeof data;\n",
     );
     assert_tsc_members(&workspace, &["project/src/main.ts", "outside.json"]);
+
+    // Package JS becomes a member only with allowJs + maxNodeModuleJsDepth.
+    let workspace = package_js_entry_case(
+        r#"{"module":"esnext","moduleResolution":"bundler","allowJs":true,"maxNodeModuleJsDepth":1,"noEmit":true}"#,
+        r#"{"main":"./index.js"}"#,
+        "external-pkg",
+    );
+    assert_tsc_members(
+        &workspace,
+        &["project/src/main.ts", "node_modules/external-pkg/index.js"],
+    );
+    let workspace = package_js_entry_case(
+        r#"{"module":"esnext","moduleResolution":"bundler","allowJs":true,"noEmit":true}"#,
+        r#"{"exports":{".":{"import":"./index.js"}}}"#,
+        "external-pkg",
+    );
+    let listed = Command::new("node")
+        .current_dir(workspace.root())
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/typescript/bin/tsc"))
+        .args(["--project", "project/tsconfig.json", "--listFilesOnly"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    assert!(
+        !String::from_utf8_lossy(&listed.stdout)
+            .replace('\\', "/")
+            .contains("/external-pkg/index.js"),
+        "package JS must stay out of the program without maxNodeModuleJsDepth"
+    );
+
+    // Package JSON membership follows resolveJsonModule / omitted-under-bundler evidence.
+    let workspace = package_json_entry_case(
+        r#"{"module":"esnext","moduleResolution":"bundler","resolveJsonModule":true,"noEmit":true}"#,
+        r#"{"exports":{"./nested":"./nested.json"}}"#,
+        "external-pkg/nested",
+    );
+    assert_tsc_members(
+        &workspace,
+        &[
+            "project/src/main.ts",
+            "node_modules/external-pkg/nested.json",
+        ],
+    );
+    let workspace = package_json_entry_case(
+        r#"{"module":"esnext","moduleResolution":"bundler","noEmit":true}"#,
+        r#"{"main":"./data.json"}"#,
+        "external-pkg",
+    );
+    assert_tsc_members(
+        &workspace,
+        &["project/src/main.ts", "node_modules/external-pkg/data.json"],
+    );
+    let workspace = package_json_entry_case(
+        r#"{"module":"esnext","moduleResolution":"bundler","resolveJsonModule":false,"noEmit":true}"#,
+        r#"{"main":"./data.json"}"#,
+        "external-pkg",
+    );
+    let listed = Command::new("node")
+        .current_dir(workspace.root())
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/typescript/bin/tsc"))
+        .args(["--project", "project/tsconfig.json", "--listFilesOnly"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    assert!(
+        !String::from_utf8_lossy(&listed.stdout)
+            .replace('\\', "/")
+            .contains("/external-pkg/data.json"),
+        "explicit resolveJsonModule:false must leave package JSON out of the program"
+    );
 }
