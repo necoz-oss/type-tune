@@ -61,6 +61,10 @@ struct CompilerOptions {
     module_suffixes: Option<Vec<String>>,
     #[serde(rename = "customConditions")]
     custom_conditions: Option<Vec<String>>,
+    #[serde(rename = "allowJs")]
+    allow_js: Option<bool>,
+    #[serde(rename = "resolveJsonModule")]
+    resolve_json_module: Option<bool>,
     paths: Option<BTreeMap<String, Vec<String>>>,
 }
 
@@ -100,6 +104,12 @@ pub struct ProjectConfig {
     pub package_require_condition: bool,
     /// Whether Node16, Node18, Node20, or NodeNext package resolution selects `node`.
     pub package_node_condition: bool,
+    /// Whether JavaScript files can be TypeScript program members.
+    pub allow_js: bool,
+    /// Whether JSON modules can be TypeScript program members.
+    pub resolve_json_module: bool,
+    /// Selected configuration path, project-relative when possible.
+    pub project_path: String,
 }
 
 /// Adds package module aliases for the package scopes containing source paths.
@@ -251,6 +261,13 @@ fn load_project_config_inner(path: &Path, bridge: bool) -> Result<ProjectConfig>
         custom_conditions,
         package_require_condition,
         package_node_condition,
+        allow_js: compiler_options.allow_js.unwrap_or(false),
+        resolve_json_module: compiler_options.resolve_json_module.unwrap_or(false),
+        project_path: tsconfig_path
+            .strip_prefix(&project_root)
+            .unwrap_or(&tsconfig_path)
+            .to_string_lossy()
+            .replace('\\', "/"),
     })
 }
 
@@ -301,6 +318,8 @@ struct LoadedCompilerOptions {
     root_dirs: Option<(PathBuf, Vec<String>)>,
     module_suffixes: Option<Vec<String>>,
     custom_conditions: Option<Vec<String>>,
+    allow_js: Option<bool>,
+    resolve_json_module: Option<bool>,
 }
 
 fn project_exclude_patterns(

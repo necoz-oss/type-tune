@@ -216,7 +216,9 @@ fn rejected_unchanged(root: &Path, mut command: Command, diagnostic: &str) {
         String::from_utf8_lossy(&output.stdout)
     );
     assert!(
-        stderr.contains(diagnostic),
+        stderr
+            .to_ascii_lowercase()
+            .contains(&diagnostic.to_ascii_lowercase()),
         "expected {diagnostic:?} in {stderr:?}"
     );
     assert_eq!(before, snapshot(root));

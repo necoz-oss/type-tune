@@ -111,6 +111,8 @@ pub(super) fn load_extending_config(
                 root_dirs: options.root_dirs.map(|values| (directory.clone(), values)),
                 module_suffixes: options.module_suffixes,
                 custom_conditions: options.custom_conditions,
+                allow_js: options.allow_js,
+                resolve_json_module: options.resolve_json_module,
             }),
     };
     let Some(extends_paths) = config.extends_paths else {
@@ -470,6 +472,8 @@ fn merge_configs(parent: LoadedConfig, child: LoadedConfig) -> LoadedConfig {
                 root_dirs: child.root_dirs.or(parent.root_dirs),
                 module_suffixes: child.module_suffixes.or(parent.module_suffixes),
                 custom_conditions: child.custom_conditions.or(parent.custom_conditions),
+                allow_js: child.allow_js.or(parent.allow_js),
+                resolve_json_module: child.resolve_json_module.or(parent.resolve_json_module),
             }),
             (Some(parent), None) => Some(parent),
             (None, Some(child)) => Some(child),

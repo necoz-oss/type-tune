@@ -23,34 +23,47 @@ reloads it and rescans using the mode recorded in the plan. Legacy plans without
 Native checks statically spelled imports, side-effect imports, re-exports, and literal
 `import()` types in analyzed sources. The filesystem probes cover relative paths, configured
 `paths`, `baseUrl` and `rootDirs` targets, source extension substitutions such as `.js` to
-`.ts`, `moduleSuffixes`, and supported directory indexes. Before any candidate or plan is
-returned, a detected implementation outside the canonical project root causes an error with the
-importer, specifier, and target. Implementation probes use filesystem metadata. A source
-symlink, a broken relevant link, or implementation code found under an unselected
-`node_modules` directory also stops the scan. A detected import of an in-root generated
-implementation requires `--include-generated`.
+`.ts`, `moduleSuffixes`, and supported directory indexes. Path mapping and `rootDirs`
+alternatives are tried in TypeScript order; the first successfully resolved candidate is
+authoritative for the supported subset. Before any candidate or plan is returned, a detected
+implementation outside the canonical project root causes an error with the importer, specifier,
+and target. Implementation probes use filesystem metadata. A source symlink, a broken relevant
+link, or implementation code found under an unselected `node_modules` directory also stops the
+scan. A detected import of an in-root generated implementation requires `--include-generated`.
+
+When `allowJs` is enabled, existing `.js` / `.jsx` / `.mjs` / `.cjs` targets are treated as
+implementation members and must satisfy the same project-boundary and analysis-set checks.
+Without `allowJs`, those files may remain opaque for application importers after a successful
+resolution hit. When `resolveJsonModule` is enabled, JSON module targets are never treated as
+safely opaque: external JSON is rejected at the boundary, and in-project JSON requires compiler
+evidence. Package `main` and similar non-source entry files stay intentionally opaque because
+TypeScript can resolve them without making them program members Native authorizes.
 
 Native can read reachable `.d.ts`, `.d.mts`, and `.d.cts` dependencies outside the root when
 both the requested and canonical paths identify declarations. These dependencies supply types
 and stay out of the candidate graph. Native follows their literal dependency edges with the same
-source probes. An edge that reaches an external implementation, or whose target cannot be
-verified, stops the scan. Package JSON is inspected separately as metadata and cannot authorize
-an implementation read.
+source probes. Declaration traversal is bounded by deterministic limits on reachable declaration
+count, per-file bytes, and total bytes; a limit violation fails closed with no candidate graph.
+An edge that reaches an external implementation, or whose target cannot be verified, stops the
+scan. Package JSON is inspected separately as metadata and cannot authorize an implementation
+read.
 
 Package probes inspect concrete files, simple `types`/`typings` and entry metadata, and the
 literal targets of exact package exports and exact `typesVersions` declaration redirects. They
 inspect alternatives conservatively without selecting a compiler condition or version range.
 Unsupported mappings such as wildcard or array exports and wildcard `typesVersions` can
-therefore reject otherwise compiler-valid projects. A
-reachable declaration with a path or type reference directive also requires compiler evidence.
-Native can still leave ordinary unresolved application imports opaque, including ambient or
-asset imports whose file target is unknown. Its coverage excludes implicit declarations from
-`types` or `typeRoots`, compiler-dependent resolution, and framework-generated virtual modules.
+therefore reject otherwise compiler-valid projects. A reachable declaration with a `path` or
+`types` reference directive also requires compiler evidence. Recognized dependency-free
+`lib` and `no-default-lib` directives are allowed. Native can still leave ordinary unresolved
+application imports opaque, including ambient or asset imports whose file target is unknown.
+Its coverage excludes implicit declarations from `types` or `typeRoots`, compiler-dependent
+resolution, and framework-generated virtual modules.
 [Issue #58 tracks the remaining package and declaration cases](https://github.com/necoz-oss/type-tune/issues/58).
 
 Use the opt-in Compiler Bridge when a TypeScript-only project needs compiler membership and
 per-occurrence resolution evidence. The command keeps its configured resolver and rejects unsafe
-targets in either mode.
+targets in either mode. Diagnostics quote the selected `--project` path when recommending the
+bridge.
 
 ```sh
 type-tune scan --project tsconfig.json --resolution-mode compiler-bridge

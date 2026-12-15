@@ -534,6 +534,161 @@ fn unsupported_package_mappings_and_unresolved_declaration_edges_are_explicit_er
 }
 
 #[test]
+fn allow_js_javascript_targets_require_authorization_or_compiler_evidence() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts"],"compilerOptions":{"allowJs":true,"noEmit":true}}"#,
+    );
+    workspace.write(
+        "project/src/main.ts",
+        "import { Outside } from '../../outside.js';\nexport type Local = typeof Outside;\n",
+    );
+    workspace.write("outside.js", "export const Outside = { value: 'x' };\n");
+    assert_rejected(
+        &workspace,
+        &["scan", "--format", "json"],
+        &[
+            "src/main.ts",
+            "\"../../outside.js\"",
+            "/outside.js",
+            "outside the project boundary",
+        ],
+    );
+
+    workspace.write("project/src/helper.js", "export const helper = 1;\n");
+    workspace.write(
+        "project/src/main.ts",
+        "import { helper } from './helper.js';\nexport type Local = typeof helper;\n",
+    );
+    assert_rejected(
+        &workspace,
+        &["scan", "--format", "json"],
+        &[
+            "src/main.ts",
+            "\"./helper.js\"",
+            "JavaScript implementation requires compiler resolution",
+        ],
+    );
+}
+
+#[test]
+fn javascript_stays_opaque_without_allow_js_even_if_a_later_alias_is_external() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts"],"compilerOptions":{"ignoreDeprecations":"6.0","baseUrl":".","paths":{"@mod":["./safe.js","../outside"]}}}"#,
+    );
+    workspace.write("project/safe.js", "export const value = 1;\n");
+    workspace.write("outside.ts", OUTSIDE);
+    workspace.write(
+        "project/src/main.ts",
+        "import type { Outside } from '@mod';\nexport type Local = Outside;\n",
+    );
+    let before = snapshot(workspace.root());
+    let result = workspace.run(&["scan", "--format", "json"]);
+    assert_success(&result);
+    assert_eq!(snapshot(workspace.root()), before);
+}
+
+#[test]
+fn path_alias_alternatives_follow_first_successful_resolution() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts","src/safe.ts"],"compilerOptions":{"ignoreDeprecations":"6.0","baseUrl":".","paths":{"@mod":["./src/safe","../outside"]}}}"#,
+    );
+    workspace.write("project/src/safe.ts", OUTSIDE);
+    workspace.write("outside.ts", OUTSIDE);
+    workspace.write(
+        "project/src/main.ts",
+        "import type { Outside } from '@mod';\nexport type Local = Outside;\n",
+    );
+    assert_success(&workspace.run(&["scan", "--format", "json"]));
+
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts","src/safe.ts"],"compilerOptions":{"ignoreDeprecations":"6.0","baseUrl":".","paths":{"@mod":["../outside","./src/safe"]}}}"#,
+    );
+    assert_rejected(
+        &workspace,
+        &["scan", "--format", "json"],
+        &[
+            "src/main.ts",
+            "\"@mod\"",
+            "/outside.ts",
+            "outside the project boundary",
+        ],
+    );
+}
+
+#[test]
+fn resolve_json_module_rejects_external_and_in_project_json_targets() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts"],"compilerOptions":{"resolveJsonModule":true,"module":"esnext","moduleResolution":"bundler"}}"#,
+    );
+    workspace.write("outside.json", "{\"value\":1}\n");
+    workspace.write(
+        "project/src/main.ts",
+        "import data from '../../outside.json';\nexport type Local = typeof data;\n",
+    );
+    assert_rejected(
+        &workspace,
+        &["scan", "--format", "json"],
+        &[
+            "src/main.ts",
+            "\"../../outside.json\"",
+            "/outside.json",
+            "outside the project boundary",
+        ],
+    );
+
+    workspace.write("project/src/data.json", "{\"value\":1}\n");
+    workspace.write(
+        "project/src/main.ts",
+        "import data from './data.json';\nexport type Local = typeof data;\n",
+    );
+    assert_rejected(
+        &workspace,
+        &["scan", "--format", "json"],
+        &[
+            "src/main.ts",
+            "\"./data.json\"",
+            "JSON module dependency requires compiler resolution",
+        ],
+    );
+}
+
+#[test]
+fn supported_reference_directives_do_not_block_declaration_traversal() {
+    let workspace = declaration_case();
+    workspace.write(
+        "node_modules/external-pkg/nested/index.d.ts",
+        "/// <reference lib=\"es2022\" />\n/// <reference no-default-lib=\"true\" />\nexport interface Outside { value: string }\n",
+    );
+    assert_success(&workspace.run(&["scan", "--format", "json"]));
+}
+
+#[test]
+fn custom_project_path_appears_in_bridge_guidance() {
+    let workspace = Workspace::new();
+    workspace.write("project/tsconfig.app.json", r#"{"files":["src/main.ts"]}"#);
+    workspace.write("project/src/main.ts", MAIN);
+    workspace.write("outside.ts", OUTSIDE);
+    assert_rejected(
+        &workspace,
+        &["scan", "--project", "tsconfig.app.json", "--format", "json"],
+        &[
+            "outside the project boundary",
+            "--project tsconfig.app.json",
+            "--resolution-mode compiler-bridge",
+        ],
+    );
+}
+
+#[test]
 fn an_imported_generated_source_requires_explicit_inclusion() {
     let workspace = import_case(
         "",
@@ -759,4 +914,54 @@ fn typescript_lists_the_implementation_and_declaration_members_of_the_boundary_f
     );
     workspace.write("node_modules/external-pkg/nested/hidden.ts", OUTSIDE);
     assert_tsc_members(&workspace, &["node_modules/external-pkg/nested/hidden.ts"]);
+
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts"],"compilerOptions":{"allowJs":true,"noEmit":true}}"#,
+    );
+    workspace.write(
+        "project/src/main.ts",
+        "import { Outside } from '../../outside.js';\nexport type Local = typeof Outside;\n",
+    );
+    workspace.write("outside.js", "export const Outside = { value: 'x' };\n");
+    assert_tsc_members(&workspace, &["project/src/main.ts", "outside.js"]);
+
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts"],"compilerOptions":{"ignoreDeprecations":"6.0","baseUrl":".","paths":{"@mod":["./src/safe","../outside"]}}}"#,
+    );
+    workspace.write("project/src/safe.ts", OUTSIDE);
+    workspace.write("outside.ts", OUTSIDE);
+    workspace.write(
+        "project/src/main.ts",
+        "import type { Outside } from '@mod';\nexport type Local = Outside;\n",
+    );
+    assert_tsc_members(&workspace, &["project/src/main.ts", "project/src/safe.ts"]);
+    let listed = Command::new("node")
+        .current_dir(workspace.root())
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/typescript/bin/tsc"))
+        .args(["--project", "project/tsconfig.json", "--listFilesOnly"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    assert!(
+        !String::from_utf8_lossy(&listed.stdout)
+            .replace('\\', "/")
+            .contains("/outside.ts"),
+        "TypeScript must not fall through to the later external alternative"
+    );
+
+    let workspace = Workspace::new();
+    workspace.write(
+        "project/tsconfig.json",
+        r#"{"files":["src/main.ts"],"compilerOptions":{"resolveJsonModule":true,"module":"esnext","moduleResolution":"bundler","noEmit":true}}"#,
+    );
+    workspace.write("outside.json", "{\"value\":1}\n");
+    workspace.write(
+        "project/src/main.ts",
+        "import data from '../../outside.json';\nexport type Local = typeof data;\n",
+    );
+    assert_tsc_members(&workspace, &["project/src/main.ts", "outside.json"]);
 }
