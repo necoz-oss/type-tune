@@ -67,7 +67,7 @@ fn establish_vue_compiler_evidence() -> ExitCode {
     let args = std::env::args().skip(2).collect::<Vec<_>>();
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
         println!(
-            "Usage: type-tune establish-vue-compiler-evidence --project <dir> --compiler <compiler-dom.global.prod.js>"
+            "Usage: type-tune establish-vue-compiler-evidence --project <dir> --compiler <compiler-dom.global.prod.js>\nEstablishes a Type Tune Vue analysis profile. Effective project build semantics stay unverified until a trusted build integration exists."
         );
         return ExitCode::SUCCESS;
     }

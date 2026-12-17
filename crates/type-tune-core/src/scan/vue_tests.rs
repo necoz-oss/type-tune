@@ -5,7 +5,8 @@ use super::{
     scan_tsconfig_with_generated, scan_tsconfig_with_generated_and_diagnostics,
 };
 use crate::{
-    model::READONLY_REFERRER_VUE_SFC, rewrite::plan_extraction_rewrite,
+    model::{Candidate, READONLY_REFERRER_VUE_SFC},
+    rewrite::plan_extraction_rewrite,
     source::read_typescript_source_text,
 };
 
@@ -54,6 +55,44 @@ fn establish_verified_vue_evidence(project_root: &Path) {
         "vue evidence: {:?}",
         evidence.reasons
     );
+    assert_eq!(
+        evidence.effective_project_semantics, "unverified",
+        "profile verification must not claim effective project build semantics"
+    );
+    assert!(
+        crate::vue_compiler_evidence::verified_evidence_fingerprint(&evidence).is_none(),
+        "effective semantics stay unauthorized"
+    );
+}
+
+/// Clears only the evidence-boundary limitation so mechanical Vue rewrite coverage can run.
+///
+/// Scan remains fail-closed: real apply paths keep the limitation. These unit tests isolate the
+/// specifier rewriter from the missing trusted build integration.
+fn allow_mechanical_vue_rewrite(candidate: &mut Candidate) {
+    candidate.analysis_limitations.retain(|limitation| {
+        !limitation
+            .message
+            .contains("effective project build semantics remain unverified")
+            && !limitation.message.contains("Missing trust anchor")
+    });
+}
+
+fn assert_evidence_blocks_completeness(scan: &super::ProjectScan) {
+    assert!(
+        scan.vue_evidence_fingerprint.is_none(),
+        "profile verification must not authorize a vue evidence fingerprint"
+    );
+    assert!(
+        scan.analysis_limitations.iter().any(|limitation| {
+            limitation.reason == "unresolvedVueSfc"
+                && limitation
+                    .message
+                    .contains("Effective Vue compiler semantics")
+        }),
+        "expected evidence boundary limitation, got {:?}",
+        scan.analysis_limitations
+    );
 }
 
 fn user_type() -> &'static str {
@@ -83,19 +122,16 @@ fn typescript_components_with_styles_block_moves_and_keep_script_referrers() {
         ),
     ]);
     let scan = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
-    let paths: Vec<_> = scan
+    assert_evidence_blocks_completeness(&scan);
+    let style_paths: Vec<_> = scan
         .analysis_limitations
         .iter()
-        .map(|l| l.path.as_str())
+        .filter(|limitation| limitation.message.contains("style"))
+        .map(|limitation| limitation.path.as_str())
         .collect();
     assert_eq!(
-        paths,
+        style_paths,
         ["src/Card.vue", "src/External.vue", "src/Preprocessed.vue"]
-    );
-    assert!(
-        scan.analysis_limitations
-            .iter()
-            .all(|l| l.message.contains("style"))
     );
     let user = scan
         .candidates
@@ -156,13 +192,19 @@ fn typescript_components_with_uncertain_templates_block_moves() {
         ),
     ]);
     let scan = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
-    let paths: Vec<_> = scan
+    assert_evidence_blocks_completeness(&scan);
+    let content_paths: Vec<_> = scan
         .analysis_limitations
         .iter()
-        .map(|l| l.path.as_str())
+        .filter(|limitation| {
+            !limitation
+                .message
+                .contains("effective project build semantics remain unverified")
+        })
+        .map(|limitation| limitation.path.as_str())
         .collect();
     assert_eq!(
-        paths,
+        content_paths,
         [
             "src/Alias.vue",
             "src/Barrel.vue",
@@ -235,7 +277,7 @@ fn static_javascript_does_not_hide_alias_or_barrel_vue_dependencies() {
         ),
     ]);
     let scan = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
-    assert!(scan.analysis_limitations.is_empty());
+    assert_evidence_blocks_completeness(&scan);
     let user = scan
         .candidates
         .iter()
@@ -254,8 +296,14 @@ fn static_javascript_does_not_hide_alias_or_barrel_vue_dependencies() {
     fs::write(root.path().join("src/Plain.vue"), "<script>/** @typedef {import('@/barrel').User} User */ export default { name: 'Plain' }</script>").unwrap();
     establish_verified_vue_evidence(root.path());
     let blocked = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
-    assert_eq!(blocked.analysis_limitations.len(), 1);
-    assert_eq!(blocked.analysis_limitations[0].path, "src/Plain.vue");
+    assert!(
+        blocked
+            .analysis_limitations
+            .iter()
+            .any(|limitation| limitation.path == "src/Plain.vue"),
+        "{:?}",
+        blocked.analysis_limitations
+    );
     for candidate in blocked
         .candidates
         .iter()
@@ -290,13 +338,16 @@ fn javascript_component_template_type_import_blocks_the_project() {
         ),
     ]);
     let scan = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
-    assert_eq!(scan.analysis_limitations.len(), 1);
-    let limitation = &scan.analysis_limitations[0];
-    assert_eq!(limitation.path, "src/Card.vue");
+    assert_evidence_blocks_completeness(&scan);
     assert!(
-        limitation
-            .message
-            .contains("template, style, or custom-block")
+        scan.analysis_limitations.iter().any(|limitation| {
+            limitation.path == "src/Card.vue"
+                && limitation
+                    .message
+                    .contains("template, style, or custom-block")
+        }),
+        "{:?}",
+        scan.analysis_limitations
     );
     for candidate in scan
         .candidates
@@ -535,7 +586,12 @@ fn rewrites_vue_script_specifiers_without_touching_template() {
                 .unwrap(),
         );
     }
-    let user = eligible.into_iter().next().unwrap();
+    let mut user = eligible.into_iter().next().unwrap();
+    assert!(
+        !user.analysis_limitations.is_empty(),
+        "evidence boundary must block completeness before mechanical rewrite coverage"
+    );
+    allow_mechanical_vue_rewrite(&mut user);
     let specifier = match &user.vue_script_strategies[0].strategy {
         crate::model::ImportStrategy::Relative { module_specifier }
         | crate::model::ImportStrategy::Alias { module_specifier } => module_specifier.clone(),
@@ -579,10 +635,11 @@ fn rewrites_multiline_imports_in_both_script_blocks() {
         ),
     ]);
     let candidates = scan_tsconfig(&root.path().join("tsconfig.json")).unwrap();
-    let user = candidates
+    let mut user = candidates
         .into_iter()
         .find(|candidate| candidate.symbol_name == "User")
         .unwrap();
+    allow_mechanical_vue_rewrite(&mut user);
     let mut sources = std::collections::BTreeMap::new();
     for path in ["src/types.ts", "src/app.ts", "src/page.ts", "src/Card.vue"] {
         sources.insert(
@@ -624,10 +681,11 @@ fn rewrites_aliased_vue_imports() {
         ),
     ]);
     let candidates = scan_tsconfig(&root.path().join("tsconfig.json")).unwrap();
-    let user = candidates
+    let mut user = candidates
         .into_iter()
         .find(|candidate| candidate.symbol_name == "User")
         .unwrap();
+    allow_mechanical_vue_rewrite(&mut user);
     let specifier = match &user.vue_script_strategies[0].strategy {
         crate::model::ImportStrategy::Alias { module_specifier }
         | crate::model::ImportStrategy::Relative { module_specifier } => module_specifier.clone(),
@@ -685,10 +743,11 @@ fn rejects_vue_imports_that_bind_an_unmoved_symbol() {
     ]);
     let before = fs::read(root.path().join("src/Card.vue")).unwrap();
     let candidates = scan_tsconfig(&root.path().join("tsconfig.json")).unwrap();
-    let user = candidates
+    let mut user = candidates
         .into_iter()
         .find(|candidate| candidate.symbol_name == "User")
         .unwrap();
+    allow_mechanical_vue_rewrite(&mut user);
     let mut sources = std::collections::BTreeMap::new();
     for path in ["src/types.ts", "src/app.ts", "src/page.ts", "src/Card.vue"] {
         sources.insert(

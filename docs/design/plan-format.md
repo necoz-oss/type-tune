@@ -7,7 +7,7 @@ New plans use format version 2. The top-level `resolution` object records the re
 | Mode | Resolution metadata |
 | --- | --- |
 | Native | `{"mode":"native"}` |
-| Native with verified Vue evidence | `{"mode":"native","vueEvidenceFingerprint":"<sha256>"}` |
+| Native with verified effective Vue semantics | `{"mode":"native","vueEvidenceFingerprint":"<sha256>"}` (omitted while effective build semantics remain unverified; analysis-profile establishment alone is not enough) |
 | Compiler bridge | `{"mode":"compiler-bridge","graphFingerprint":"<sha256>"}` |
 
 The resolver is required on version 2 plans. Unknown modes, missing metadata, and unsupported version combinations are errors. The source fingerprint for each entry includes the recorded resolution contract. Bridge plans additionally bind the reviewed compiler version, effective module-resolution mode, input digests, membership and resolution edges. A changed graph requires a new plan and review even when the candidate and referrer lists still match. Creation timestamps still reflect the time each plan was written.

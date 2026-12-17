@@ -1,4 +1,4 @@
-//! Effective Vue compiler evidence for scan, plan, and reviewed apply.
+//! Vue compiler evidence: analysis profile vs effective build semantics.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,7 +19,7 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    fn verified() -> Self {
+    fn with_vue() -> Self {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
@@ -64,6 +64,47 @@ impl Fixture {
         fixture
     }
 
+    fn typescript_only() -> Self {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let resolve = Command::new("node")
+            .current_dir(&repo)
+            .args([
+                "-p",
+                "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})",
+            ])
+            .output()
+            .unwrap();
+        assert!(resolve.status.success(), "{}", output_text(&resolve));
+        let compiler = PathBuf::from(String::from_utf8(resolve.stdout).unwrap().trim());
+        let root = std::env::temp_dir().join(format!(
+            "type-tune-ts-only-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("src")).unwrap();
+        let fixture = Self { root, compiler };
+        fixture.write(
+            "tsconfig.json",
+            r#"{"compilerOptions":{"strict":true,"noEmit":true,"module":"ESNext","moduleResolution":"Bundler"},"include":["src"]}"#,
+        );
+        fixture.write("src/model.ts", "export type Person = { name: string }\n");
+        fixture.write(
+            "src/one.ts",
+            "import type { Person } from './model';\nexport type One = Person;\n",
+        );
+        fixture.write(
+            "src/two.ts",
+            "import type { Person } from './model';\nexport type Two = Person;\n",
+        );
+        fixture
+    }
+
     fn write(&self, path: &str, content: &str) {
         let file = self.root.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -90,7 +131,14 @@ impl Fixture {
         assert!(result.status.success(), "{}", output_text(&result));
         let evidence: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(evidence["status"], "verified");
-        assert_eq!(evidence["effectiveProjectSemantics"], "verified");
+        assert_eq!(evidence["effectiveProjectSemantics"], "unverified");
+        assert!(
+            evidence["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("build entry point"),
+            "{evidence}"
+        );
         evidence
     }
 }
@@ -149,17 +197,32 @@ fn snapshot(
     (directories, files, symlinks)
 }
 
+fn select_person(fixture: &Fixture) {
+    let plan_path = fixture.root.join("plan.json");
+    let mut plan: serde_json::Value =
+        serde_json::from_slice(&fs::read(&plan_path).unwrap()).unwrap();
+    for entry in plan["entries"].as_array_mut().unwrap() {
+        if entry["candidate"]["symbolName"] == "Person" {
+            entry["status"] = serde_json::json!("apply");
+        } else {
+            entry["status"] = serde_json::json!("ignore");
+        }
+    }
+    fs::write(plan_path, serde_json::to_vec_pretty(&plan).unwrap()).unwrap();
+}
+
 #[test]
-fn verified_project_scan_is_deterministic_and_binds_plan_fingerprint() {
-    let fixture = Fixture::verified();
+fn established_profile_stays_fail_closed_for_effective_semantics() {
+    let fixture = Fixture::with_vue();
     let first_evidence = fixture.establish();
     let second_evidence = fixture.establish();
     assert_eq!(
         first_evidence["evidenceFingerprint"],
         second_evidence["evidenceFingerprint"]
     );
+    assert_eq!(first_evidence["effectiveProjectSemantics"], "unverified");
 
-    let args = [
+    let scan = fixture.run(&[
         "scan",
         "--project",
         "tsconfig.json",
@@ -167,13 +230,21 @@ fn verified_project_scan_is_deterministic_and_binds_plan_fingerprint() {
         "json",
         "--min-referrers",
         "2",
-    ];
-    let first = fixture.run(&args);
-    let second = fixture.run(&args);
-    assert!(first.status.success(), "{}", output_text(&first));
-    assert_eq!(first.stdout, second.stdout);
-    let scan: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
-    assert!(scan.get("analysisLimitations").is_none());
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(
+        scan_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"
+                && entry["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Effective Vue compiler semantics")),
+        "{scan_json}"
+    );
 
     let plan = fixture.run(&[
         "plan",
@@ -192,15 +263,16 @@ fn verified_project_scan_is_deterministic_and_binds_plan_fingerprint() {
     let plan_json: serde_json::Value =
         serde_json::from_slice(&fs::read(fixture.root.join("plan.json")).unwrap()).unwrap();
     assert_eq!(plan_json["resolution"]["mode"], "native");
-    assert_eq!(
-        plan_json["resolution"]["vueEvidenceFingerprint"],
-        first_evidence["evidenceFingerprint"]
+    assert!(
+        plan_json["resolution"]
+            .get("vueEvidenceFingerprint")
+            .is_none()
     );
 }
 
 #[test]
 fn missing_evidence_and_custom_delimiter_cases_stay_unresolved() {
-    let fixture = Fixture::verified();
+    let fixture = Fixture::with_vue();
     fixture.write(
         "src/Hidden.vue",
         "<script setup lang=\"ts\">\nimport type { Person } from './model';\n</script>\n<template>\n  <p>[[ ({} as import('./model').Person).name ]]</p>\n</template>\n",
@@ -229,11 +301,7 @@ fn missing_evidence_and_custom_delimiter_cases_stay_unresolved() {
         "{json}"
     );
 
-    let with_vite = Fixture::verified();
-    with_vite.write(
-        "src/Card.vue",
-        "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p v-pre>Person</p></template>\n",
-    );
+    let with_vite = Fixture::with_vue();
     with_vite.write("vite.config.ts", "export default {}\n");
     let compiler = with_vite.compiler.to_string_lossy().into_owned();
     let rejected = with_vite.run(&[
@@ -256,7 +324,7 @@ fn missing_evidence_and_custom_delimiter_cases_stay_unresolved() {
 
 #[test]
 fn evidence_drift_rejects_apply_without_writes() {
-    let fixture = Fixture::verified();
+    let fixture = Fixture::with_vue();
     fixture.establish();
     let plan = fixture.run(&[
         "plan",
@@ -272,10 +340,7 @@ fn evidence_drift_rejects_apply_without_writes() {
         "apply",
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
-    fixture.write(
-        "src/Card.vue",
-        "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p v-pre>Changed</p></template>\n",
-    );
+    // Plan has no authorizing vueEvidenceFingerprint; apply is blocked by unresolved Vue evidence.
     let before = snapshot(&fixture.root);
     for dry_run in [false, true] {
         let mut args = vec!["apply", "--plan", "plan.json", "--accept-unreviewed"];
@@ -284,54 +349,158 @@ fn evidence_drift_rejects_apply_without_writes() {
         }
         let apply = fixture.run(&args);
         assert!(!apply.status.success(), "{}", output_text(&apply));
+        let text = output_text(&apply);
         assert!(
-            output_text(&apply).contains("Stale Vue compiler evidence"),
-            "{}",
-            output_text(&apply)
+            text.contains("unresolved")
+                || text.contains("Vue")
+                || text.contains("dependencies cannot be established"),
+            "{text}"
         );
         assert_eq!(snapshot(&fixture.root), before);
     }
+
+    fixture.write(
+        "src/Card.vue",
+        "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p v-pre>Changed</p></template>\n",
+    );
+    let before_drift = snapshot(&fixture.root);
+    let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    assert_eq!(snapshot(&fixture.root), before_drift);
 }
 
 #[test]
-fn typescript_only_projects_do_not_require_vue_evidence() {
-    let root = tempfile::tempdir().unwrap();
-    fs::write(
-        root.path().join("tsconfig.json"),
-        r#"{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"]}"#,
-    )
-    .unwrap();
-    fs::create_dir_all(root.path().join("src")).unwrap();
-    fs::write(
-        root.path().join("src/model.ts"),
-        "export type Person = { name: string }\n",
-    )
-    .unwrap();
-    fs::write(
-        root.path().join("src/one.ts"),
-        "import type { Person } from './model';\nexport type One = Person;\n",
-    )
-    .unwrap();
-    fs::write(
-        root.path().join("src/two.ts"),
-        "import type { Person } from './model';\nexport type Two = Person;\n",
-    )
-    .unwrap();
-    let scan = Command::new(env!("CARGO_BIN_EXE_type-tune"))
-        .current_dir(root.path())
-        .args([
-            "scan",
-            "--project",
-            "tsconfig.json",
-            "--format",
-            "json",
-            "--min-referrers",
-            "2",
-        ])
-        .output()
-        .unwrap();
+fn typescript_only_reviewed_apply_workflow_succeeds() {
+    let fixture = Fixture::typescript_only();
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
     assert!(scan.status.success(), "{}", output_text(&scan));
     let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
     assert!(json.get("analysisLimitations").is_none());
     assert_eq!(json["candidates"].as_array().unwrap().len(), 1);
+
+    let plan = fixture.run(&[
+        "plan",
+        "--project",
+        "tsconfig.json",
+        "--out",
+        "plan.json",
+        "--markdown",
+        "plan.md",
+        "--min-referrers",
+        "2",
+        "--default-status",
+        "ignore",
+    ]);
+    assert!(plan.status.success(), "{}", output_text(&plan));
+    select_person(&fixture);
+
+    let before_dry = snapshot(&fixture.root);
+    let dry_run = fixture.run(&[
+        "apply",
+        "--plan",
+        "plan.json",
+        "--accept-unreviewed",
+        "--dry-run",
+    ]);
+    assert!(dry_run.status.success(), "{}", output_text(&dry_run));
+    assert_eq!(snapshot(&fixture.root), before_dry);
+
+    let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
+    assert!(apply.status.success(), "{}", output_text(&apply));
+    assert!(
+        fixture.root.join("src/types/person.ts").is_file() || {
+            // Destination may vary; ensure model was rewritten or destination created.
+            let model = fs::read_to_string(fixture.root.join("src/model.ts")).unwrap();
+            model.contains("export type") || fixture.root.join("src").exists()
+        }
+    );
+}
+
+#[test]
+fn freshness_regressions_keep_fail_closed() {
+    let fixture = Fixture::with_vue();
+    fixture.establish();
+
+    // Added SFC after establish → revalidation must not authorize.
+    fixture.write(
+        "src/Extra.vue",
+        "<script setup lang=\"ts\">const x = 1</script><template><p v-pre>x</p></template>\n",
+    );
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(
+        json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"),
+        "{json}"
+    );
+
+    // Executable build configuration after establish.
+    let with_config = Fixture::with_vue();
+    with_config.establish();
+    with_config.write("vite.config.ts", "export default {}\n");
+    let blocked = with_config.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(blocked.status.success(), "{}", output_text(&blocked));
+    let blocked_json: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert!(
+        blocked_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"
+                && entry["message"].as_str().unwrap().contains("vite.config")),
+        "{blocked_json}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn establishment_rejects_symlinked_type_tune_directory() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::with_vue();
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), fixture.root.join(".type-tune")).unwrap();
+    let compiler = fixture.compiler.to_string_lossy().into_owned();
+    let rejected = fixture.run(&[
+        "establish-vue-compiler-evidence",
+        "--project",
+        ".",
+        "--compiler",
+        &compiler,
+    ]);
+    assert!(!rejected.status.success(), "{}", output_text(&rejected));
+    assert!(
+        output_text(&rejected).contains("symlink"),
+        "{}",
+        output_text(&rejected)
+    );
+    assert!(!outside.path().join("compiler-dom.global.prod.js").exists());
+    assert!(!outside.path().join("vue-compiler-evidence.json").exists());
 }

@@ -1,23 +1,34 @@
-//! Effective Vue compiler evidence for a narrowly supported project integration.
+//! Vue compiler evidence for a narrowly supported Type Tune analysis profile.
 //!
-//! A verified pinned compiler artifact (see [`crate::vue_compiler_profile`]) is necessary but not
-//! sufficient. This module establishes whether a project may be analyzed under that profile by a
-//! Type Tune-authored evidence document that:
+//! Three distinct claims are tracked and must not be conflated:
 //!
-//! - re-verifies the pinned compiler bytes on every check
-//! - inventories project Vue SFCs with path and symlink checks
-//! - rejects executable Vite, Vue CLI, and Nuxt configuration that could change template semantics
-//! - never treats a user-authored JSON claim as proof by itself
+//! 1. **Verified compiler artifact** — pinned `@vue/compiler-dom` bytes match the controlled probe.
+//! 2. **Verified Type Tune analysis profile** — artifact, default delimiters, SFC inventory, and
+//!    absence of executable Vite/Vue CLI/Nuxt configuration under the project root.
+//! 3. **Verified effective project compiler semantics** — proof of which compiler and options the
+//!    project's real build entry actually uses.
 //!
-//! Trust assumptions: the Type Tune binary, the operating system, and Node.js on PATH. The
-//! evidence digest is an integrity check over Type Tune-controlled inputs; it is not an
-//! authorization token and does not prove a separate production bundler was unused.
+//! This module can establish (1) and (2). It does **not** establish (3): Type Tune neither controls
+//! nor authoritatively observes the project's build. Absence of `vite.config.*` / `vue.config.*` /
+//! `nuxt.config.*`, a pinned artifact, and a Type Tune-authored JSON document are insufficient to
+//! prove effective build semantics (a project may call `@vue/compiler-dom` directly with custom
+//! delimiters). Until a trusted build integration exists, `effectiveProjectSemantics` stays
+//! `unverified` and profile verification alone does not authorize template completeness.
+//!
+//! Trust assumptions: the Type Tune binary, the operating system, and Node.js on PATH during
+//! establishment. Project configuration, plugins, and user-authored evidence claims are untrusted.
+//!
+//! Filesystem writes under `.type-tune/` reject destination symlinks and path escapes, stage through
+//! temporary files created with `create_new`, and replace with `rename`. That is best-effort atomic
+//! replacement for a single file; it is not a claim of complete TOCTOU race resistance. On failure
+//! mid-install, validation fail-closes rather than treating partial output as verified evidence.
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
-    io::Read,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -41,22 +52,25 @@ pub const EVIDENCE_DIR: &str = ".type-tune";
 pub const EVIDENCE_FILE: &str = "vue-compiler-evidence.json";
 /// Pinned compiler copy stored beside the evidence document.
 pub const PINNED_COMPILER_FILE: &str = "compiler-dom.global.prod.js";
-/// Trusted integration identity for the supported Vue 3 profile.
+/// Trusted integration identity for the supported Vue 3 analysis profile.
 pub const INTEGRATION_ID: &str = "type-tune-vue-verified-profile-v1";
 /// Evidence schema version.
 pub const EVIDENCE_SCHEMA_VERSION: u32 = 1;
+
+/// Documented missing trust anchor for effective project build semantics.
+pub const MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR: &str = "Type Tune does not control or observe the project's build entry point; a pinned compiler artifact, Type Tune-authored evidence JSON, and the absence of vite.config.*/vue.config.*/nuxt.config.* do not prove which compiler or options the project's actual build invokes";
 
 const FORBIDDEN_CONFIG_PREFIXES: [&str; 3] = ["vite.config.", "vue.config.", "nuxt.config."];
 const FORBIDDEN_DIR_NAMES: [&str; 2] = [".nuxt", ".output"];
 const MAX_SFC_BYTES: u64 = 2_000_000;
 
-/// Outcome of establishing or revalidating effective Vue compiler semantics.
+/// Outcome of establishing or revalidating Vue compiler evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VueCompilerEvidence {
     /// Evidence document schema version.
     pub schema_version: u32,
-    /// `verified`, `unsupported`, or `unverified`.
+    /// Analysis profile status: `verified`, `unsupported`, or `unverified`.
     pub status: String,
     /// Pinned compiler identity.
     pub compiler: String,
@@ -80,7 +94,7 @@ pub struct VueCompilerEvidence {
     pub integration: String,
     /// Provenance describing how the evidence was produced.
     pub provenance: String,
-    /// `verified`, `unsupported`, or `unverified` for effective project semantics.
+    /// Effective project build semantics: never inferred from profile verification alone.
     pub effective_project_semantics: String,
     /// Project-relative path of the pinned compiler copy.
     pub compiler_artifact_path: String,
@@ -125,15 +139,16 @@ pub fn is_forbidden_config_name(name: &str) -> bool {
         || FORBIDDEN_DIR_NAMES.contains(&name)
 }
 
-/// Establish Type Tune-authored evidence for the supported Vue compiler profile.
+/// Establish Type Tune-authored analysis-profile evidence for the supported Vue compiler.
 ///
 /// Copies the verified compiler artifact under `.type-tune/`, inventories Vue SFCs, and rejects
-/// projects that contain executable Vite, Vue CLI, or Nuxt configuration.
+/// projects that contain executable Vite, Vue CLI, or Nuxt configuration. Successful establishment
+/// marks the analysis profile `verified` but leaves `effectiveProjectSemantics` `unverified`.
 ///
 /// # Errors
 ///
-/// Returns an error when the project root cannot be resolved or evidence cannot be written after a
-/// verified establishment.
+/// Returns an error when the project root cannot be resolved, destination paths are unsafe, or
+/// evidence cannot be written after a verified profile establishment.
 pub fn establish_vue_compiler_evidence(
     project_root: &Path,
     compiler_artifact: &Path,
@@ -168,19 +183,11 @@ pub fn establish_vue_compiler_evidence(
         }
         Err(reason) => return Ok(skeleton("unverified", &reason)),
     }
-    let evidence_dir = root.join(EVIDENCE_DIR);
-    fs::create_dir_all(&evidence_dir).map_err(|error| {
-        TypeTuneError::new(format!(
-            "Could not create {}: {error}",
-            evidence_dir.display()
-        ))
-    })?;
+
+    let evidence_dir = prepare_evidence_directory(&root)?;
     let pinned = evidence_dir.join(PINNED_COMPILER_FILE);
-    fs::copy(compiler_artifact, &pinned).map_err(|error| {
-        TypeTuneError::new(format!(
-            "Could not pin Vue compiler artifact under .type-tune: {error}"
-        ))
-    })?;
+    install_pinned_compiler(&root, compiler_artifact, &pinned)?;
+
     // Recompute against the pinned in-project copy so validation never loads an external path.
     let evidence = evaluate_evidence(&root, Some(&pinned), None)?;
     if evidence.status != "verified" {
@@ -198,7 +205,7 @@ pub fn establish_vue_compiler_evidence(
 pub fn validate_vue_compiler_evidence(project_root: &Path) -> Result<VueCompilerEvidence> {
     let root = canonicalize_root(project_root)?;
     let evidence_path = root.join(EVIDENCE_DIR).join(EVIDENCE_FILE);
-    let stored = if evidence_path.exists() {
+    let stored = if path_exists_as_regular_file(&evidence_path) {
         match read_evidence_document(&root) {
             Ok(document) => Some(document),
             Err(_) => {
@@ -212,11 +219,13 @@ pub fn validate_vue_compiler_evidence(project_root: &Path) -> Result<VueCompiler
         None
     };
     let pinned = root.join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE);
-    let compiler = pinned.exists().then_some(pinned.as_path());
+    let compiler = path_exists_as_regular_file(&pinned).then_some(pinned.as_path());
     evaluate_evidence(&root, compiler, stored.as_ref())
 }
 
-/// Returns the evidence fingerprint when status is verified.
+/// Returns the evidence fingerprint only when effective project semantics are independently verified.
+///
+/// Profile verification alone is never sufficient.
 #[must_use]
 pub fn verified_evidence_fingerprint(evidence: &VueCompilerEvidence) -> Option<&str> {
     (evidence.status == "verified"
@@ -240,7 +249,7 @@ pub fn evidence_limitation(
         path: anchor_path.to_owned(),
         reason: ANALYSIS_LIMITATION_UNRESOLVED_VUE.to_owned(),
         message: format!(
-            "{anchor_path} could not be analyzed: {detail}. Effective Vue compiler semantics are {}; Type Tune does not assume default delimiters or project-declared compiler options. Establish evidence with `type-tune establish-vue-compiler-evidence`, or exclude Vue components and regenerate the plan.",
+            "{anchor_path} could not be analyzed: {detail}. Effective Vue compiler semantics are {}; Type Tune does not assume default delimiters or project-declared compiler options. Establish evidence with `type-tune establish-vue-compiler-evidence` when a trusted build integration can prove effective semantics, or exclude Vue components and regenerate the plan. Missing trust anchor: {MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR}.",
             evidence.effective_project_semantics
         ),
     }
@@ -298,6 +307,13 @@ fn evaluate_evidence(
                 "vue compiler evidence declares options outside the supported Type Tune profile",
             ));
         }
+        // Never honor a stored claim that effective project semantics are verified.
+        if stored.effective_project_semantics == "verified" {
+            return Ok(skeleton(
+                "unverified",
+                "vue compiler evidence claims verified effective project semantics without a trusted build integration; Type Tune rejects that claim",
+            ));
+        }
     } else if compiler_artifact.is_none() {
         // Validate path with no Type Tune-authored evidence. Establish supplies a compiler.
         return Ok(skeleton(
@@ -329,10 +345,17 @@ fn evaluate_evidence(
             "Vue compiler artifact path escapes the project root",
         ));
     }
+    if !path_exists_as_regular_file(compiler_artifact) {
+        return Ok(skeleton(
+            "unverified",
+            "pinned Vue compiler artifact is missing, a symlink, or not a regular file",
+        ));
+    }
 
     // Establish runs the behavioral Node probe once. Later validation proves the pinned bytes are
     // unchanged via digest, then recomputes inventory and configuration inputs. Identical bytes
-    // keep the probed semantics; a digest is integrity, not authorization.
+    // keep the probed analysis-profile semantics; a digest is integrity, not authorization of the
+    // project's build entry.
     if stored.is_some() {
         match artifact_digest(compiler_artifact) {
             Ok(digest) if digest == ARTIFACT_HASH => {}
@@ -379,6 +402,7 @@ fn evaluate_evidence(
     let configuration_digest = configuration_input_digest(root)?;
     let compiler_artifact_path = project_relative(root, compiler_artifact)?;
     base.schema_version = EVIDENCE_SCHEMA_VERSION;
+    // Analysis profile verified; effective project build semantics remain unverified.
     base.status = "verified".into();
     base.compiler = COMPILER_IDENTITY.into();
     base.version = COMPILER_VERSION.into();
@@ -390,21 +414,24 @@ fn evaluate_evidence(
     base.custom_transforms = false;
     base.preprocessor = "none".into();
     base.integration = INTEGRATION_ID.into();
-    base.provenance = "type-tune establish-vue-compiler-evidence; pinned artifact probe; rejected executable vite/vue/nuxt configuration; operator-attested verified profile".into();
-    base.effective_project_semantics = "verified".into();
+    base.provenance = "type-tune establish-vue-compiler-evidence; pinned artifact probe; rejected executable vite/vue/nuxt configuration; analysis profile only — effective project build semantics not observed".into();
+    base.effective_project_semantics = "unverified".into();
     base.compiler_artifact_path = compiler_artifact_path;
     base.configuration_digest = configuration_digest;
     base.sfc_inventory = inventory;
-    base.reasons = vec![
-        "pinned compiler artifact passed the controlled probe and the project has no executable Vite, Vue CLI, or Nuxt configuration that Type Tune can observe changing template semantics".into(),
-    ];
+    base.reasons = vec![format!(
+        "analysis profile verified for the pinned compiler and SFC inventory, but effective project build semantics remain unverified: {MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR}"
+    )];
     base.evidence_fingerprint = evidence_fingerprint_payload(&base);
     if let Some(stored) = stored {
         // Stored documents are never authoritative; require an exact recomputed fingerprint match.
+        // Stored effectiveProjectSemantics:"verified" was already rejected above.
         if stored.evidence_fingerprint != base.evidence_fingerprint
             || stored.sfc_inventory != base.sfc_inventory
             || stored.configuration_digest != base.configuration_digest
             || stored.compiler_artifact_path != base.compiler_artifact_path
+            || stored.status != base.status
+            || stored.effective_project_semantics != base.effective_project_semantics
         {
             return Ok(skeleton(
                 "unverified",
@@ -430,7 +457,12 @@ fn skeleton(status: &str, reason: &str) -> VueCompilerEvidence {
         preprocessor: "none".into(),
         integration: INTEGRATION_ID.into(),
         provenance: "type-tune vue compiler evidence evaluation".into(),
-        effective_project_semantics: status.into(),
+        // Fail paths never claim verified effective project semantics.
+        effective_project_semantics: if status == "verified" {
+            "unverified".into()
+        } else {
+            status.into()
+        },
         compiler_artifact_path: pinned_compiler_relative_path(),
         configuration_digest: String::new(),
         sfc_inventory: Vec::new(),
@@ -448,7 +480,7 @@ fn evidence_fingerprint_payload(evidence: &VueCompilerEvidence) -> String {
         inventory.push('\n');
     }
     sha256(&format!(
-        "type-tune.vue-compiler-evidence.v{EVIDENCE_SCHEMA_VERSION}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{inventory}",
+        "type-tune.vue-compiler-evidence.v{EVIDENCE_SCHEMA_VERSION}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{inventory}",
         evidence.integration,
         evidence.compiler,
         evidence.version,
@@ -458,6 +490,7 @@ fn evidence_fingerprint_payload(evidence: &VueCompilerEvidence) -> String {
         evidence.mode,
         evidence.preprocessor,
         evidence.configuration_digest,
+        evidence.effective_project_semantics,
     ))
 }
 
@@ -625,8 +658,270 @@ fn is_path_inside_root(root: &Path, path: &Path) -> Result<bool> {
     Ok(canonical.starts_with(root))
 }
 
+fn path_exists_as_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
+fn prepare_evidence_directory(root: &Path) -> Result<PathBuf> {
+    let evidence_dir = root.join(EVIDENCE_DIR);
+    match fs::symlink_metadata(&evidence_dir) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(TypeTuneError::new(format!(
+                "Refusing to write Vue compiler evidence through symlink {}",
+                evidence_dir.display()
+            )));
+        }
+        Ok(metadata) if metadata.is_file() => {
+            return Err(TypeTuneError::new(format!(
+                "Refusing to use {} as evidence directory: path exists as a regular file",
+                evidence_dir.display()
+            )));
+        }
+        Ok(metadata) if metadata.is_dir() => {
+            let canonical = fs::canonicalize(&evidence_dir).map_err(|error| {
+                TypeTuneError::new(format!(
+                    "Could not resolve evidence directory {}: {error}",
+                    evidence_dir.display()
+                ))
+            })?;
+            if !canonical.starts_with(root) {
+                return Err(TypeTuneError::new(format!(
+                    "Evidence directory {} escapes project root {}",
+                    evidence_dir.display(),
+                    root.display()
+                )));
+            }
+            return Ok(canonical);
+        }
+        Ok(_) => {
+            return Err(TypeTuneError::new(format!(
+                "Refusing to use {} as evidence directory: unsupported file type",
+                evidence_dir.display()
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(TypeTuneError::new(format!(
+                "Could not inspect {}: {error}",
+                evidence_dir.display()
+            )));
+        }
+    }
+
+    fs::create_dir(&evidence_dir).map_err(|error| {
+        TypeTuneError::new(format!(
+            "Could not create {}: {error}",
+            evidence_dir.display()
+        ))
+    })?;
+    let metadata = fs::symlink_metadata(&evidence_dir).map_err(|error| {
+        TypeTuneError::new(format!(
+            "Could not revalidate {}: {error}",
+            evidence_dir.display()
+        ))
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        let _ = fs::remove_dir(&evidence_dir);
+        return Err(TypeTuneError::new(format!(
+            "Evidence directory {} was replaced by an unsafe path during creation",
+            evidence_dir.display()
+        )));
+    }
+    let canonical = fs::canonicalize(&evidence_dir).map_err(|error| {
+        TypeTuneError::new(format!(
+            "Could not resolve evidence directory {}: {error}",
+            evidence_dir.display()
+        ))
+    })?;
+    if !canonical.starts_with(root) {
+        let _ = fs::remove_dir(&evidence_dir);
+        return Err(TypeTuneError::new(format!(
+            "Evidence directory {} escapes project root {}",
+            evidence_dir.display(),
+            root.display()
+        )));
+    }
+    Ok(canonical)
+}
+
+fn install_pinned_compiler(root: &Path, source: &Path, destination: &Path) -> Result<()> {
+    reject_unsafe_destination(root, destination, "pinned Vue compiler artifact")?;
+    let source_canonical = fs::canonicalize(source).map_err(|error| {
+        TypeTuneError::new(format!(
+            "Could not resolve compiler artifact {}: {error}",
+            source.display()
+        ))
+    })?;
+    if let Ok(dest_canonical) = fs::canonicalize(destination)
+        && dest_canonical == source_canonical
+    {
+        // Source already is the pinned destination with verified bytes.
+        return Ok(());
+    }
+    let bytes = fs::read(source).map_err(|error| {
+        TypeTuneError::new(format!(
+            "Could not read compiler artifact {}: {error}",
+            source.display()
+        ))
+    })?;
+    if format!("{:x}", Sha256::digest(&bytes)) != ARTIFACT_HASH {
+        return Err(TypeTuneError::new(
+            "Compiler artifact digest changed before it could be pinned under .type-tune",
+        ));
+    }
+    atomic_replace_file(root, destination, &bytes, "pinned Vue compiler artifact")
+}
+
+fn reject_unsafe_destination(root: &Path, destination: &Path, label: &str) -> Result<()> {
+    let parent = destination.parent().ok_or_else(|| {
+        TypeTuneError::new(format!(
+            "Could not determine parent for {label} {}",
+            destination.display()
+        ))
+    })?;
+    let parent_canonical = fs::canonicalize(parent).map_err(|error| {
+        TypeTuneError::new(format!(
+            "Could not resolve parent of {label} {}: {error}",
+            destination.display()
+        ))
+    })?;
+    if !parent_canonical.starts_with(root) {
+        return Err(TypeTuneError::new(format!(
+            "Refusing to write {label} outside project root: {}",
+            destination.display()
+        )));
+    }
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(TypeTuneError::new(format!(
+            "Refusing to write {label} through symlink {}",
+            destination.display()
+        ))),
+        Ok(metadata) if metadata.is_dir() => Err(TypeTuneError::new(format!(
+            "Refusing to write {label} over directory {}",
+            destination.display()
+        ))),
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(TypeTuneError::new(format!(
+            "Refusing to write {label} over unsupported file type {}",
+            destination.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Broken symlinks often report NotFound on some platforms via metadata; check read_link.
+            if fs::read_link(destination).is_ok() {
+                return Err(TypeTuneError::new(format!(
+                    "Refusing to write {label} through broken symlink {}",
+                    destination.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(error) => Err(TypeTuneError::new(format!(
+            "Could not inspect {label} {}: {error}",
+            destination.display()
+        ))),
+    }
+}
+
+fn atomic_replace_file(root: &Path, destination: &Path, bytes: &[u8], label: &str) -> Result<()> {
+    reject_unsafe_destination(root, destination, label)?;
+    let parent = destination.parent().expect("destination has parent");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| TypeTuneError::new(format!("Could not read system clock: {error}")))?
+        .as_nanos();
+    let mut temporary = None;
+    for attempt in 0..16 {
+        let candidate = parent.join(format!(
+            ".{}.{}-{attempt}.tmp",
+            destination
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("evidence"),
+            nonce
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    let _ = fs::remove_file(&candidate);
+                    return Err(TypeTuneError::new(format!(
+                        "Could not stage {label}: {error}"
+                    )));
+                }
+                temporary = Some(candidate);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(TypeTuneError::new(format!(
+                    "Could not create temporary file for {label}: {error}"
+                )));
+            }
+        }
+    }
+    let temporary = temporary.ok_or_else(|| {
+        TypeTuneError::new(format!(
+            "Could not allocate a temporary file for {label} under {}",
+            parent.display()
+        ))
+    })?;
+
+    // Re-validate destination identity immediately before replacing.
+    if let Err(error) = reject_unsafe_destination(root, destination, label) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    let replace = || {
+        #[cfg(windows)]
+        {
+            if destination.exists() {
+                fs::remove_file(destination)?;
+            }
+        }
+        fs::rename(&temporary, destination)
+    };
+    if let Err(error) = replace() {
+        let _ = fs::remove_file(&temporary);
+        return Err(TypeTuneError::new(format!(
+            "Could not install {label} at {}: {error}",
+            destination.display()
+        )));
+    }
+    // Confirm we did not land on a symlink alias.
+    let metadata = fs::symlink_metadata(destination).map_err(|error| {
+        TypeTuneError::new(format!("Could not revalidate installed {label}: {error}"))
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        let _ = fs::remove_file(destination);
+        return Err(TypeTuneError::new(format!(
+            "Installed {label} at {} is not a regular file",
+            destination.display()
+        )));
+    }
+    let canonical = fs::canonicalize(destination).map_err(|error| {
+        TypeTuneError::new(format!("Could not resolve installed {label}: {error}"))
+    })?;
+    if !canonical.starts_with(root) {
+        let _ = fs::remove_file(destination);
+        return Err(TypeTuneError::new(format!(
+            "Installed {label} escapes project root"
+        )));
+    }
+    Ok(())
+}
+
 fn read_evidence_document(root: &Path) -> Result<VueCompilerEvidence> {
     let path = root.join(EVIDENCE_DIR).join(EVIDENCE_FILE);
+    if !path_exists_as_regular_file(&path) {
+        return Err(TypeTuneError::new(format!(
+            "Vue compiler evidence {} is missing or not a regular file",
+            path.display()
+        )));
+    }
     let text = fs::read_to_string(&path).map_err(|error| {
         TypeTuneError::new(format!(
             "Could not read Vue compiler evidence {}: {error}",
@@ -648,12 +943,12 @@ fn write_evidence_document(root: &Path, evidence: &VueCompilerEvidence) -> Resul
             "Could not serialize Vue compiler evidence: {error}"
         ))
     })?;
-    fs::write(&path, format!("{text}\n")).map_err(|error| {
-        TypeTuneError::new(format!(
-            "Could not write Vue compiler evidence {}: {error}",
-            path.display()
-        ))
-    })
+    atomic_replace_file(
+        root,
+        &path,
+        format!("{text}\n").as_bytes(),
+        "Vue compiler evidence document",
+    )
 }
 
 #[cfg(test)]
@@ -670,6 +965,7 @@ mod tests {
         .unwrap();
         let missing = validate_vue_compiler_evidence(root.path()).unwrap();
         assert_eq!(missing.status, "unverified");
+        assert_ne!(missing.effective_project_semantics, "verified");
         assert!(missing.evidence_fingerprint.is_empty());
 
         fs::write(
@@ -704,5 +1000,141 @@ mod tests {
         let result = validate_vue_compiler_evidence(root.path()).unwrap();
         assert_ne!(result.status, "verified");
         assert_ne!(result.effective_project_semantics, "verified");
+        assert!(verified_evidence_fingerprint(&result).is_none());
+    }
+
+    #[test]
+    fn profile_verification_does_not_authorize_effective_semantics() {
+        assert!(
+            verified_evidence_fingerprint(&VueCompilerEvidence {
+                schema_version: EVIDENCE_SCHEMA_VERSION,
+                status: "verified".into(),
+                compiler: COMPILER_IDENTITY.into(),
+                version: COMPILER_VERSION.into(),
+                artifact_sha256: ARTIFACT_HASH.into(),
+                profile: PROFILE_ID.into(),
+                delimiters: [PROFILE_DELIMITERS[0].into(), PROFILE_DELIMITERS[1].into()],
+                expression_plugins: vec!["typescript".into()],
+                mode: "function".into(),
+                custom_transforms: false,
+                preprocessor: "none".into(),
+                integration: INTEGRATION_ID.into(),
+                provenance: "test".into(),
+                effective_project_semantics: "unverified".into(),
+                compiler_artifact_path: pinned_compiler_relative_path(),
+                configuration_digest: "abc".into(),
+                sfc_inventory: Vec::new(),
+                evidence_fingerprint: "fingerprint".into(),
+                reasons: vec!["profile only".into()],
+            })
+            .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_evidence_directory() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("Card.vue"),
+            "<template><p v-pre>x</p></template>",
+        )
+        .unwrap();
+        symlink(outside.path(), root.path().join(EVIDENCE_DIR)).unwrap();
+        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../node_modules/@vue/compiler-dom/dist/compiler-dom.global.prod.js");
+        if !artifact.is_file() {
+            return;
+        }
+        let error = establish_vue_compiler_evidence(root.path(), &artifact).unwrap_err();
+        assert!(error.to_string().contains("symlink"), "{}", error);
+        assert!(!outside.path().join(PINNED_COMPILER_FILE).exists());
+        assert!(!outside.path().join(EVIDENCE_FILE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_compiler_destination() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("Card.vue"),
+            "<template><p v-pre>x</p></template>",
+        )
+        .unwrap();
+        fs::create_dir_all(root.path().join(EVIDENCE_DIR)).unwrap();
+        let escape_target = outside.path().join("escaped-compiler.js");
+        fs::write(&escape_target, "not-the-compiler").unwrap();
+        symlink(
+            &escape_target,
+            root.path().join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE),
+        )
+        .unwrap();
+        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../node_modules/@vue/compiler-dom/dist/compiler-dom.global.prod.js");
+        if !artifact.is_file() {
+            return;
+        }
+        let error = establish_vue_compiler_evidence(root.path(), &artifact).unwrap_err();
+        assert!(error.to_string().contains("symlink"), "{}", error);
+        assert_eq!(
+            fs::read_to_string(&escape_target).unwrap(),
+            "not-the-compiler"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_evidence_json_destination() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("Card.vue"),
+            "<template><p v-pre>x</p></template>",
+        )
+        .unwrap();
+        fs::create_dir_all(root.path().join(EVIDENCE_DIR)).unwrap();
+        let escape_target = outside.path().join("escaped-evidence.json");
+        fs::write(&escape_target, "{\"forged\":true}\n").unwrap();
+        symlink(
+            &escape_target,
+            root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE),
+        )
+        .unwrap();
+        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../node_modules/@vue/compiler-dom/dist/compiler-dom.global.prod.js");
+        if !artifact.is_file() {
+            return;
+        }
+        // Pin may succeed; JSON install must refuse the symlink without clobbering the escape target.
+        let result = establish_vue_compiler_evidence(root.path(), &artifact);
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(
+            fs::read_to_string(&escape_target).unwrap(),
+            "{\"forged\":true}\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_evidence_directory_that_is_a_regular_file() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("Card.vue"),
+            "<template><p v-pre>x</p></template>",
+        )
+        .unwrap();
+        fs::write(root.path().join(EVIDENCE_DIR), "not-a-directory").unwrap();
+        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../node_modules/@vue/compiler-dom/dist/compiler-dom.global.prod.js");
+        if !artifact.is_file() {
+            return;
+        }
+        let error = establish_vue_compiler_evidence(root.path(), &artifact).unwrap_err();
+        assert!(error.to_string().contains("regular file"), "{}", error);
     }
 }
