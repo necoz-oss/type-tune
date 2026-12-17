@@ -107,7 +107,7 @@ mod tests {
                 );
                 shared_id = Some(diagnostic["candidateId"].as_str().unwrap().to_owned());
             }
-            let (planned, _) = scan_plan_candidates(
+            let (planned, _, _) = scan_plan_candidates(
                 project,
                 PlanCandidateOptions {
                     resolution_mode: Default::default(),
@@ -154,7 +154,7 @@ mod tests {
             "import type { RuntimeDependent } from './shared'; export type App = RuntimeDependent;",
         )
         .expect("writes referrer");
-        let (candidates, diagnostics) =
+        let (candidates, diagnostics, _) =
             type_tune_core::scan::scan_tsconfig_with_generated_and_diagnostics(
                 &root.join("tsconfig.json"),
                 false,

@@ -41,7 +41,7 @@ pub(crate) fn analyze_project(
     }
     let config = type_tune_core::config::load_project_config(project)?;
     let (scan, diagnostics) = if explain {
-        let (candidates, diagnostics) =
+        let (candidates, diagnostics, vue_evidence_fingerprint) =
             scan::scan_tsconfig_with_generated_and_diagnostics(project, include_generated)?;
         let analysis_limitations = diagnostics
             .iter()
@@ -56,6 +56,7 @@ pub(crate) fn analyze_project(
             scan::ProjectScan {
                 candidates,
                 analysis_limitations,
+                vue_evidence_fingerprint,
             },
             diagnostics,
         )

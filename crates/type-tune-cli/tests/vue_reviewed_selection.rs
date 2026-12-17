@@ -49,6 +49,7 @@ impl Fixture {
             "src/beta/B.vue",
             "<script setup lang=\"ts\">\nimport type { B } from \"./b\";\ndefineProps<{ item: B }>();\n</script>\n<template><p v-pre>B</p></template>\n",
         );
+        fixture.establish_vue_evidence();
         fixture
     }
 
@@ -56,6 +57,39 @@ impl Fixture {
         let file = self.0.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
+    }
+
+    fn establish_vue_evidence(&self) {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let resolve = Command::new("node")
+            .current_dir(&repo)
+            .args([
+                "-p",
+                "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            resolve.status.success(),
+            "pinned Vue compiler required: {}",
+            output_text(&resolve)
+        );
+        let artifact = String::from_utf8(resolve.stdout).unwrap().trim().to_owned();
+        let established = self.run(&[
+            "establish-vue-compiler-evidence",
+            "--project",
+            ".",
+            "--compiler",
+            &artifact,
+        ]);
+        assert!(
+            established.status.success(),
+            "{}",
+            output_text(&established)
+        );
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -351,6 +385,7 @@ fn ignored_namespace_import_does_not_block_an_approved_named_import() {
         "src/beta/B.vue",
         "<script setup lang=\"ts\">\nimport type * as Beta from \"./b\";\ndefineProps<{ item: Beta.B }>();\n</script>\n<template><p v-pre>B</p></template>\n",
     );
+    fixture.establish_vue_evidence();
     stub_compilers(&fixture.0);
     let scan = fixture.run(&[
         "scan",
@@ -464,6 +499,7 @@ fn unsupported_template_forms_block_partial_apply_deterministically() {
                 "<script setup lang=\"ts\">const person = {{ name: 'Ada' }};</script>{content}"
             ),
         );
+        fixture.establish_vue_evidence();
         let args = [
             "scan",
             "--project",
@@ -552,9 +588,12 @@ fn self_declared_compiler_evidence_cannot_bypass_unresolved_templates() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| {
-                entry["path"] == "src/Hidden.vue" && entry["reason"] == "unresolvedVueSfc"
-            })
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"
+                && entry["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Effective Vue compiler semantics")),
+        "{scan}"
     );
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
@@ -566,7 +605,6 @@ fn self_declared_compiler_evidence_cannot_bypass_unresolved_templates() {
         }
         let result = fixture.run(&args);
         assert!(!result.status.success(), "{}", output_text(&result));
-        assert!(output_text(&result).contains("src/Hidden.vue"));
         assert_unchanged(&fixture, &before);
     }
     assert!(!fixture.0.join("config-executed").exists());
@@ -579,6 +617,7 @@ fn unresolved_vue_component_still_rejects_every_approved_move() {
         "src/Plain.vue",
         "<template><p>plain</p></template>\n<script>\nexport default { name: getName() }\n</script>\n",
     );
+    fixture.establish_vue_evidence();
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
     let before = snapshot(&fixture.0);
@@ -603,6 +642,7 @@ fn unresolved_vue_component_still_rejects_every_approved_move() {
 fn javascript_template_added_after_review_blocks_apply() {
     let fixture = Fixture::pair();
     fixture.write("src/Plain.vue", "<script>export default {}</script>");
+    fixture.establish_vue_evidence();
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
     fixture.write("src/Plain.vue", "<template>{{ (/** @type {import('./alpha/a').A} */ ({})).id }}</template><script>export default {}</script>");
@@ -623,6 +663,7 @@ fn typescript_template_added_after_review_blocks_partial_apply() {
         "src/Plain.vue",
         "<script setup lang=\"ts\">const label = 1</script>",
     );
+    fixture.establish_vue_evidence();
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
     fixture.write("src/Plain.vue", "<script setup lang=\"ts\">const label = 1</script><template>{{ ({} as import('./alpha/a').A).id }}</template>");
@@ -639,10 +680,10 @@ fn typescript_template_added_after_review_blocks_partial_apply() {
     ] {
         let apply = fixture.run(&args);
         assert!(!apply.status.success(), "{}", output_text(&apply));
+        let text = output_text(&apply);
         assert!(
-            output_text(&apply).contains("Regenerate the plan"),
-            "{}",
-            output_text(&apply)
+            text.contains("Regenerate") && text.contains("plan"),
+            "{text}"
         );
         assert_unchanged(&fixture, &before);
     }
@@ -658,6 +699,7 @@ fn typescript_style_blocks_partial_apply_before_and_after_review() {
             "src/Plain.vue",
             if add_after_review { script } else { with_style },
         );
+        fixture.establish_vue_evidence();
         plan(&fixture);
         set_json_status(&fixture, &[("A", "apply")]);
         if add_after_review {
@@ -683,6 +725,7 @@ fn approving_one_import_in_a_shared_component_leaves_the_other_specifier() {
         "src/shared/Card.vue",
         "<script setup lang=\"ts\">\nimport type { A } from \"../alpha/a\";\nimport type { B } from \"../beta/b\";\ndefineProps<{ a: A; b: B }>();\n</script>\n<template><p v-pre>shared</p></template>\n",
     );
+    fixture.establish_vue_evidence();
     stub_compilers(&fixture.0);
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
@@ -710,6 +753,7 @@ fn mixed_import_with_an_unmoved_symbol_is_still_rejected() {
         "src/alpha/A.vue",
         "<script setup lang=\"ts\">\nimport type { A, Kept } from \"./a\";\ndefineProps<{ item: A; kept: Kept }>();\n</script>\n<template><p v-pre>A</p></template>\n",
     );
+    fixture.establish_vue_evidence();
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
     let before = snapshot(&fixture.0);
@@ -834,6 +878,7 @@ fn ignored_renamed_barrel_does_not_block_an_approved_move() {
         "src/Card.vue",
         "<script setup lang=\"ts\">\nimport type { PublicUser } from \"./index\";\ndefineProps<{ user: PublicUser }>();\n</script>\n",
     );
+    fixture.establish_vue_evidence();
     plan(&fixture);
     let planned = plan_json(&fixture);
     let user = planned["entries"]

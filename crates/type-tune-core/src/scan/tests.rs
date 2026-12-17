@@ -834,7 +834,7 @@ fn reports_unsupported_dependencies_for_explain_candidates() {
     )
     .expect("writes declarations");
 
-    let (candidates, diagnostics) =
+    let (candidates, diagnostics, _) =
         scan_tsconfig_with_generated_and_diagnostics(&root.join("tsconfig.json"), false)
             .expect("scans config");
     fs::remove_dir_all(root).expect("removes fixture");

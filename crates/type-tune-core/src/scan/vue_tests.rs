@@ -16,7 +16,44 @@ fn write_project(files: &[(&str, &str)]) -> tempfile::TempDir {
         fs::create_dir_all(file.parent().expect("parent")).expect("creates directories");
         fs::write(file, content).expect("writes file");
     }
+    if files.iter().any(|(path, _)| path.ends_with(".vue")) {
+        establish_verified_vue_evidence(root.path());
+    }
     root
+}
+
+fn establish_verified_vue_evidence(project_root: &Path) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("resolves repository root");
+    let resolve = std::process::Command::new("node")
+        .current_dir(&repo)
+        .args([
+            "-p",
+            "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})",
+        ])
+        .output()
+        .expect("resolves pinned Vue compiler");
+    assert!(
+        resolve.status.success(),
+        "pinned Vue compiler is required for Vue scan tests: {}",
+        String::from_utf8_lossy(&resolve.stderr)
+    );
+    let artifact = String::from_utf8(resolve.stdout)
+        .expect("compiler path utf8")
+        .trim()
+        .to_owned();
+    let evidence = crate::vue_compiler_evidence::establish_vue_compiler_evidence(
+        project_root,
+        Path::new(&artifact),
+    )
+    .expect("establishes vue compiler evidence");
+    assert_eq!(
+        evidence.status, "verified",
+        "vue evidence: {:?}",
+        evidence.reasons
+    );
 }
 
 fn user_type() -> &'static str {
@@ -215,6 +252,7 @@ fn static_javascript_does_not_hide_alias_or_barrel_vue_dependencies() {
     assert!(other.vue_rewrite_blockers.is_empty());
 
     fs::write(root.path().join("src/Plain.vue"), "<script>/** @typedef {import('@/barrel').User} User */ export default { name: 'Plain' }</script>").unwrap();
+    establish_verified_vue_evidence(root.path());
     let blocked = scan_tsconfig_project(&root.path().join("tsconfig.json"), false).unwrap();
     assert_eq!(blocked.analysis_limitations.len(), 1);
     assert_eq!(blocked.analysis_limitations[0].path, "src/Plain.vue");
@@ -449,7 +487,7 @@ fn reports_malformed_vue_files_without_counting_partial_usage() {
             .any(|limitation| limitation.path == "src/Broken.vue"
                 && limitation.message.contains("unclosed"))
     );
-    let (_, diagnostics) =
+    let (_, diagnostics, _) =
         scan_tsconfig_with_generated_and_diagnostics(&root.path().join("tsconfig.json"), false)
             .unwrap();
     assert!(

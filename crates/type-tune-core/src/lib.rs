@@ -26,6 +26,7 @@ pub mod source;
 mod source_role;
 pub mod transaction;
 mod vue;
+pub mod vue_compiler_evidence;
 pub mod vue_compiler_profile;
 
 pub use error::{Result, TypeTuneError};

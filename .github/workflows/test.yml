@@ -41,6 +41,14 @@ jobs:
       - name: Check native formatting
         run: cargo fmt --check
 
+      - name: Setup Node for npm package validation
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Node dependencies
+        run: corepack pnpm install --frozen-lockfile
+
       - name: Lint native core
         run: cargo clippy --workspace -- -D warnings
 
@@ -55,14 +63,6 @@ jobs:
           node scripts/stage-native-binary.mjs
           packages/type-tune-linux-x64-gnu
           target/release/type-tune
-
-      - name: Setup Node for npm package validation
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install Node dependencies
-        run: corepack pnpm install --frozen-lockfile
 
       - name: Verify TypeScript barrel regression
         run: |

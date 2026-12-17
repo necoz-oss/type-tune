@@ -134,6 +134,20 @@ pub(crate) fn run_apply() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    if let Some(PlanResolution::Native {
+        vue_evidence_fingerprint: Some(expected),
+    }) = &plan.resolution
+    {
+        match &analysis.scan.vue_evidence_fingerprint {
+            Some(current) if current == expected => {}
+            _ => {
+                eprintln!(
+                    "Stale Vue compiler evidence. Regenerate and review the plan before applying."
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     let mut config = analysis.config;
     let planned_candidates = plan
         .entries

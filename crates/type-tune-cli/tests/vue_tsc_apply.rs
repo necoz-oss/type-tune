@@ -136,6 +136,7 @@ fn typescript_style_inline_import_is_reported_as_unresolved() {
     );
     fixture.write("src/Hidden.vue", "<script setup lang=\"ts\">const label = 1;</script><template><p v-pre>Card</p></template><style>p { color: v-bind(\"({} as import('./model').User).id\"); }</style>");
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let initial = run_vue_tsc(&fixture.root);
     assert!(initial.status.success(), "{}", output_text(&initial));
     fixture.write("src/model.ts", "export interface User { other: string }\n");
@@ -196,6 +197,7 @@ fn typescript_template_inline_import_is_reported_as_unresolved() {
     );
     fixture.write("src/Hidden.vue", "<script setup lang=\"ts\">const label = 1;</script><template><p>{{ ({} as import('./model').User).id }}</p></template>");
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let initial = run_vue_tsc(&fixture.root);
     assert!(initial.status.success(), "{}", output_text(&initial));
     fixture.write("src/model.ts", "export interface User { other: string }\n");
@@ -246,6 +248,7 @@ fn javascript_template_jsdoc_dependency_blocks_moves() {
     );
     fixture.write("src/Card.vue", "<template>{{ (/** @type {import('./model').User} */ ({})).id }}</template><script>export default {}</script>");
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let initial = run_vue_tsc(&fixture.root);
     assert!(initial.status.success(), "{}", output_text(&initial));
     fixture.write("src/model.ts", "export interface User { other: string }\n");
@@ -342,6 +345,7 @@ fn apply_keeps_a_vue_specifier_rewrite_when_real_vue_tsc_accepts_it() {
     let plain = "<script>export default { name: 'Plain' }</script>\n";
     fixture.write("src/Plain.vue", plain);
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
 
     let initial = run_vue_tsc(&fixture.root);
     assert!(
@@ -458,6 +462,7 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
     );
     fixture.write("src/Plain.vue", STATIC_JS_COMPONENT);
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let scan_args = [
         "scan",
         "--project",
@@ -468,6 +473,7 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
         "2",
     ];
     fixture.write("src/Blocked.vue", "<template>{{ (/** @type {import('./alpha/a').A} */ ({})).id }}</template><script>export default {}</script>");
+    fixture.establish_vue_evidence(&repo);
     let blocked_scan = fixture.run(&scan_args);
     assert!(
         blocked_scan.status.success(),
@@ -545,6 +551,7 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
     assert!(output_text(&blocked_apply).contains("src/Blocked.vue"));
     assert_eq!(project_snapshot(&fixture.root), blocked_before);
     fs::remove_file(fixture.root.join("src/Blocked.vue")).unwrap();
+    fixture.establish_vue_evidence(&repo);
     let scan = fixture.run(&scan_args);
     assert!(scan.status.success(), "{}", output_text(&scan));
     let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
@@ -750,6 +757,7 @@ fn valid_default_import_fixtures_typecheck_and_keep_named_imports_independent() 
         "<script setup lang=\"ts\">\nimport type User from \"./forward\";\ndefineProps<{ user: User }>();\n</script>\n",
     );
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let checked = run_vue_tsc(&fixture.root);
     assert!(
         checked.status.success(),
@@ -826,6 +834,9 @@ fn artifact_fixture(options: &str, vue: bool) -> RealFixture {
         fixture.write("src/Card.vue", CARD);
     }
     link_repository_modules(&repo, &fixture.root);
+    if vue {
+        fixture.establish_vue_evidence(&repo);
+    }
     fixture
 }
 
@@ -1002,6 +1013,11 @@ fn vue_compiler_validation_isolates_build_info_on_success_and_failure() {
         "src/Card.vue",
         &CARD.replace("defineProps<{", "const invalid: string = 1;\ndefineProps<{"),
     );
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    broken.establish_vue_evidence(&repo);
     let tsc = validate_artifact_fixture(&broken, false);
     assert!(tsc.status.success(), "{}", output_text(&tsc));
     approve_artifact_fixture(&broken);
@@ -1166,6 +1182,35 @@ impl RealFixture {
             .args(args)
             .output()
             .unwrap()
+    }
+
+    fn establish_vue_evidence(&self, repo: &Path) {
+        let resolve = Command::new("node")
+            .current_dir(repo)
+            .args([
+                "-p",
+                "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            resolve.status.success(),
+            "pinned Vue compiler required: {}",
+            output_text(&resolve)
+        );
+        let artifact = String::from_utf8(resolve.stdout).unwrap().trim().to_owned();
+        let established = self.run(&[
+            "establish-vue-compiler-evidence",
+            "--project",
+            ".",
+            "--compiler",
+            &artifact,
+        ]);
+        assert!(
+            established.status.success(),
+            "{}",
+            output_text(&established)
+        );
     }
 }
 

@@ -12,7 +12,16 @@ use std::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-const ARTIFACT_HASH: &str = "658d5b54498be5e13b6c4b59231834afe6458a52c7b64797bcaa60a85e00e4e6";
+/// SHA-256 of the only supported `@vue/compiler-dom` 3.5.45 browser artifact.
+pub const ARTIFACT_HASH: &str = "658d5b54498be5e13b6c4b59231834afe6458a52c7b64797bcaa60a85e00e4e6";
+/// Package path of the pinned compiler artifact.
+pub const COMPILER_IDENTITY: &str = "@vue/compiler-dom/dist/compiler-dom.global.prod.js";
+/// Version associated with [`ARTIFACT_HASH`].
+pub const COMPILER_VERSION: &str = "3.5.45";
+/// Fixed analysis profile identifier.
+pub const PROFILE_ID: &str = "vue-dom-3.5.45-function-typescript-v1";
+/// Default delimiters required by the supported profile.
+pub const PROFILE_DELIMITERS: [&str; 2] = ["{{", "}}"];
 const MAX_ARTIFACT_BYTES: u64 = 100_000;
 const EXPECTED_OUTPUT: &[u8] = b"type-tune-vue-profile-1\n";
 const PROBE: &str = r#"
@@ -68,11 +77,11 @@ pub struct VueCompilerProfileReport {
 fn report(status: &'static str, reason: &'static str) -> VueCompilerProfileReport {
     VueCompilerProfileReport {
         status,
-        compiler: "@vue/compiler-dom/dist/compiler-dom.global.prod.js",
-        version: "3.5.45",
+        compiler: COMPILER_IDENTITY,
+        version: COMPILER_VERSION,
         artifact_sha256: ARTIFACT_HASH,
-        profile: "vue-dom-3.5.45-function-typescript-v1",
-        delimiters: ["{{", "}}"],
+        profile: PROFILE_ID,
+        delimiters: PROFILE_DELIMITERS,
         expression_plugins: ["typescript"],
         mode: "function",
         custom_transforms: false,

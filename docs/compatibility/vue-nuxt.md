@@ -47,6 +47,13 @@ independence can be established. External, preprocessed and malformed templates 
 A limitation blocks all selected moves, including partially approved plans. This is a material
 compatibility reduction; [#49](https://github.com/necoz-oss/type-tune/issues/49) tracks safe recovery.
 
+Issue #51 adds a verifiable Vue compiler evidence boundary. Projects with Vue SFCs need
+`type-tune establish-vue-compiler-evidence` for the supported Vue 3 profile (pinned compiler,
+default delimiters, no executable Vite/Vue CLI/Nuxt config). Missing, stale, or unsupported
+evidence produces `unresolvedVueSfc`. Ordinary Vite and Nuxt fixtures remain unsupported: their
+executable configuration cannot be inspected without running project-controlled code. See
+[Vue compiler evidence](../design/vue-compiler-evidence-boundary.md).
+
 For supported TypeScript-script components, a narrow inline CSS subset is accepted: simple tag,
 class or ID selectors and identifier-valued declarations, with no style attributes except an
 optional `scoped`. The structural whitelist rejects functions, escapes, strings, comments, custom

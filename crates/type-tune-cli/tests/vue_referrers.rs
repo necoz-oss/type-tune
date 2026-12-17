@@ -41,6 +41,7 @@ impl Fixture {
             "src/Card.vue",
             "<template><p v-pre>User</p></template>\n<script setup lang=\"ts\">\nimport type { User } from \"./model\";\ndefineProps<{ user: User }>();\n</script>\n",
         );
+        fixture.establish_vue_evidence();
         fixture
     }
 
@@ -48,6 +49,39 @@ impl Fixture {
         let file = self.0.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
+    }
+
+    fn establish_vue_evidence(&self) {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let resolve = Command::new("node")
+            .current_dir(&repo)
+            .args([
+                "-p",
+                "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            resolve.status.success(),
+            "pinned Vue compiler required: {}",
+            output_text(&resolve)
+        );
+        let artifact = String::from_utf8(resolve.stdout).unwrap().trim().to_owned();
+        let established = self.run(&[
+            "establish-vue-compiler-evidence",
+            "--project",
+            ".",
+            "--compiler",
+            &artifact,
+        ]);
+        assert!(
+            established.status.success(),
+            "{}",
+            output_text(&established)
+        );
     }
 
     fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
@@ -251,6 +285,7 @@ fn unresolved_vue_file_blocks_an_otherwise_safe_move_without_writing() {
         "src/Plain.vue",
         "<template><p>label</p></template>\n<script>\nimport { value } from './model';\nexport default { name: value }\n</script>\n",
     );
+    fixture.establish_vue_evidence();
     let before = fixture.snapshot();
     let plain_before = fs::read(fixture.0.join("src/Plain.vue")).unwrap();
 
@@ -446,6 +481,7 @@ fn missing_vue_tsc_rolls_back_a_vue_edit_and_typescript_only_moves_do_not_need_i
         "src/Card.vue",
         "<script setup lang=\"ts\">\nconst label = \"unused\";\n</script>\n",
     );
+    typescript_only.establish_vue_evidence();
     let plan = typescript_only.run(&[
         "plan",
         "--project",
