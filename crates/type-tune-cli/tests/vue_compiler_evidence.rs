@@ -211,6 +211,25 @@ fn select_person(fixture: &Fixture) {
     fs::write(plan_path, serde_json::to_vec_pretty(&plan).unwrap()).unwrap();
 }
 
+fn stub_tsc(root: &Path) {
+    let directory = root.join("node_modules/.bin");
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(if cfg!(windows) { "tsc.cmd" } else { "tsc" });
+    let body = if cfg!(windows) {
+        "@echo off\r\nif \"%1\"==\"--showConfig\" echo {\"compilerOptions\":{}}\r\nexit /b 0\r\n"
+    } else {
+        "#!/bin/sh\nif [ \"$1\" = --showConfig ]; then echo '{\"compilerOptions\":{}}'; fi\nexit 0\n"
+    };
+    fs::write(&path, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).unwrap();
+    }
+}
+
 #[test]
 fn established_profile_stays_fail_closed_for_effective_semantics() {
     let fixture = Fixture::with_vue();
@@ -372,6 +391,7 @@ fn evidence_drift_rejects_apply_without_writes() {
 #[test]
 fn typescript_only_reviewed_apply_workflow_succeeds() {
     let fixture = Fixture::typescript_only();
+    stub_tsc(&fixture.root);
     let scan = fixture.run(&[
         "scan",
         "--project",
