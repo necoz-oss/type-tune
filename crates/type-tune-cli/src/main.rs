@@ -30,6 +30,7 @@ fn main() -> ExitCode {
         Some("apply") => commands::run_apply(),
         Some("extract") => commands::run_extract(),
         Some("verify-vue-compiler") => verify_vue_compiler(),
+        Some("establish-vue-compiler-evidence") => establish_vue_compiler_evidence(),
         Some(command) => {
             eprintln!("Unknown command: {command}");
             print_help();
@@ -56,6 +57,47 @@ fn verify_vue_compiler() -> ExitCode {
         serde_json::to_string(&report).expect("serializes profile report")
     );
     if report.status == "verified" {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn establish_vue_compiler_evidence() -> ExitCode {
+    let args = std::env::args().skip(2).collect::<Vec<_>>();
+    if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
+        println!(
+            "Usage: type-tune establish-vue-compiler-evidence --project <dir> --compiler <compiler-dom.global.prod.js>\nEstablishes a Type Tune Vue analysis profile. Effective project build semantics stay unverified until a trusted build integration exists."
+        );
+        return ExitCode::SUCCESS;
+    }
+    let project = args
+        .windows(2)
+        .find_map(|window| (window[0] == "--project").then_some(window[1].as_str()));
+    let compiler = args
+        .windows(2)
+        .find_map(|window| (window[0] == "--compiler").then_some(window[1].as_str()));
+    let (Some(project), Some(compiler)) = (project, compiler) else {
+        eprintln!(
+            "Usage: type-tune establish-vue-compiler-evidence --project <dir> --compiler <compiler-dom.global.prod.js>"
+        );
+        return ExitCode::from(2);
+    };
+    let evidence = match type_tune_core::vue_compiler_evidence::establish_vue_compiler_evidence(
+        std::path::Path::new(project),
+        std::path::Path::new(compiler),
+    ) {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "{}",
+        serde_json::to_string(&evidence).expect("serializes vue compiler evidence")
+    );
+    if evidence.status == "verified" {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

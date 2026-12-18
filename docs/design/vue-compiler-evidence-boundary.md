@@ -1,97 +1,129 @@
-# Vue compiler evidence: outstanding trust boundary
+# Vue compiler evidence boundary
 
-Status: partial implementation. Type Tune can verify a constrained **analysis profile** but does
-not verify any project's effective build semantics. The existing `unresolvedVueSfc` restriction
-remains in force, and issue #51 is only partially addressed.
+Status: Issue #51 **partially** implemented. Type Tune can verify a pinned compiler artifact and a
+controlled analysis profile. It does **not** yet independently establish effective project build
+semantics. Keep Issue #51 open until a trusted build integration can prove which compiler and
+options the project's real build uses.
 
-## Verifying the analysis profile
+## Three distinct claims
 
-Run `type-tune verify-vue-compiler --compiler <path>` with the
-`@vue/compiler-dom` 3.5.45 `dist/compiler-dom.global.prod.js` artifact from the published npm
-package. The verifier accepts exactly SHA-256
-`658d5b54498be5e13b6c4b59231834afe6458a52c7b64797bcaa60a85e00e4e6`;
-the digest pins the compiler and its bundled compiler-core implementation. Any other version,
-build or modified artifact is unsupported, even if it is functionally equivalent. The version
-is associated with that pinned artifact; the verifier does not infer a version from a
-project-owned package manifest.
+| Claim | Meaning | Current status |
+| --- | --- | --- |
+| Verified compiler artifact | Pinned `@vue/compiler-dom` 3.5.45 bytes pass the controlled probe (SHA-256 `658d5b54498be5e13b6c4b59231834afe6458a52c7b64797bcaa60a85e00e4e6`). | Supported via `verify-vue-compiler` / establish |
+| Verified Type Tune analysis profile | Artifact + default delimiters + SFC inventory + absence of executable Vite/Vue CLI/Nuxt config at the project root. | Supported as `status: "verified"` on evidence |
+| Verified effective project compiler semantics | Proof of which compiler and options the project's actual build entry invokes. | **Always `unverified`** in this milestone |
 
-The command requires a trusted Node.js 22 or later on PATH. It reads and hashes the supplied
-artifact on each invocation, then feeds the verified bytes to one isolated Node process with an
-empty temporary working directory and an environment retaining only PATH and, on Windows,
-SystemRoot. A fixed probe compiles the same
-template with explicitly supplied default and custom delimiters, `function` mode, and the
-`typescript` expression plugin, and checks that custom delimiters turn the inline import into
-an expression while default delimiters do not. It does not load project configuration, project
-plugins, or the project-local Vue package by module resolution. The process has a ten-second
-deadline. Node, the operating system, and the Type Tune executable are trusted; this is not a
-sandbox for a hostile Node runtime. No persistent report is consumed as input and no successful
-result is cached. Supplying changed bytes on a later invocation therefore forces a new rejection.
+Never infer the third from the first two. A Type Tune-authored JSON document, a compiler digest, and
+missing configuration filenames are not independent proof of build behavior. A project may compile
+templates through a direct `@vue/compiler-dom` call with custom delimiters and no `vite.config.*`.
 
-The deterministic JSON report includes the pinned identity, version, digest, profile, options,
-provenance, status, reason, and `effectiveProjectSemantics: "unverified"`. The metadata names
-the expected profile even on failure; only `status: "verified"` means the artifact passed the
-probe. Exit status is zero only for verified results. This proves just the pinned artifact and
-the particular behavior tested under Type Tune's controlled options. It does not establish a
-general guarantee about compiler behavior, template dependency completeness, or any production
-build. No report is used by scan, plan, or apply, and no report can authorize a move. A future
-consumer must re-run the verifier, not trust a saved JSON result.
+## Missing trust anchor
 
-TypeScript-only workflows do not invoke this command or need Node for scanning. Issue #52 must
-independently establish effective project semantics and complete expression and binding analysis
-before it can safely relax dynamic-template limitations.
+> Type Tune does not control or observe the project's build entry point; a pinned compiler artifact,
+> Type Tune-authored evidence JSON, and the absence of `vite.config.*` / `vue.config.*` /
+> `nuxt.config.*` do not prove which compiler or options the project's actual build invokes.
 
-## Separation of responsibilities
+Until a trusted integration can authoritatively observe or control compilation without executing
+project-controlled plugins, profile verification alone must not authorize template completeness.
+Scan attaches `unresolvedVueSfc` when Vue SFCs are present. `vueEvidenceFingerprint` is recorded on
+plans only when effective semantics are verified (not in this milestone).
 
-Compiler evidence would describe the compiler and effective inputs to a particular build. It
-would not parse templates or prove that their dependencies were found. `vue.rs` separately
-extracts supported scripts and flags uncertain template or style content; project scanning
-attaches these limitations to candidates. Reviewed apply rescans and checks candidate metadata
-and declaration fingerprints before rewrite planning. The rewrite safety checks reject approved
-candidates with project-wide unresolved Vue limitations. Compiler validation and transaction
-rollback happen later and cannot prove that referrers were completely enumerated.
+## Commands
 
-Even authenticated compiler evidence must not remove those limitations until a separate,
-complete expression and binding analysis exists. In particular `{{ person.name }}` remains
-unresolved. Vue script referrer counting remains independent of compiler evidence.
+### Isolated analysis profile
 
-## What would need to be established
+`type-tune verify-vue-compiler --compiler <path>` verifies one pinned
+`@vue/compiler-dom` 3.5.45 `dist/compiler-dom.global.prod.js` artifact and runs the controlled
+delimiter probe. Its JSON report always sets `effectiveProjectSemantics: "unverified"`. It does not
+authorize scan, plan, or apply.
 
-An evidence contract needs three outcomes: verified for a specifically supported profile;
-unsupported for an authenticated but unsupported profile; and unverified for missing, malformed,
-incomplete, stale, inconsistent, or unauthenticated evidence. An absent configuration file is
-not evidence of defaults. A JSON file claiming defaults is also not evidence, regardless of
-whether its contents and source files are hashed: the author could omit a plugin or a separate
-build entirely. A package version or lockfile does not prove which compiler a build actually ran.
+### Project evidence (analysis profile only)
 
-The missing trust anchor must be independent of the project-controlled artifact. One possible
-approach is a separately provisioned trusted build integration that observes or controls every
-template compilation and authenticates a complete build manifest. This is a proposed design,
-not an implemented feature. A signature only proves that the holder of a trusted key signed a
-statement; it does not prove that the integration observed every compilation, that its signing
-key was protected from project code, or that its build is the build users actually deploy. Those
-properties must be established by the integration and its operating environment. If it executes
-project configuration or plugins, that is an explicit, separate trusted operation; Type Tune
-must not silently execute them to obtain evidence.
+`type-tune establish-vue-compiler-evidence --project <dir> --compiler <path>`:
 
-Such a contract must bind at least the trusted integration and compiler identities, exact
-compiler version and artifacts, all effective options including delimiters, preprocessors and
-transforms, every covered SFC and external template, relevant project and build inputs, and a
-stable project identity. It must reject missing or duplicate coverage, unsupported options,
-unrecognized compiler versions, path escapes and symlink substitutions. Its input inventory must
-cover additions and deletions as well as modifications. The supported compiler and profile cannot
-be specified honestly until an integration verifies these properties end to end.
+1. Verifies the pinned compiler with the same probe as `verify-vue-compiler`.
+2. Rejects projects that contain `vite.config.*`, `vue.config.*`, `nuxt.config.*`, `.nuxt`, or
+   `.output` at the project root. Type Tune does not execute those files.
+3. Inventories every `.vue` file under the project with symlink rejection.
+4. Copies the verified artifact to `.type-tune/compiler-dom.global.prod.js` using safe staging.
+5. Writes `.type-tune/vue-compiler-evidence.json` when the analysis profile is `verified`.
+6. Sets `effectiveProjectSemantics: "unverified"` and records the missing trust anchor in `reasons`.
 
-At plan creation, verified evidence and the covered input set would need a deterministic
-fingerprint. Before reviewed apply writes anything, Type Tune would need to reauthenticate the
-evidence and recompute the full input inventory, rejecting missing, changed or substituted
-inputs with a plan-regeneration diagnostic. This adds a separate freshness check; existing
-candidate fingerprints do not bind compiler configuration or all Vue source bytes. Safe
-handling of concurrent changes between validation and writes also needs to be designed with the
-transaction boundary. Relative paths should use normalized POSIX separators and reject ambiguous
-or escaping paths on every platform.
+Scan revalidates that document on every Vue project. Validation requires previously established and
+persisted evidence. It does not establish new evidence, does not treat a pinned compiler artifact as
+sufficient by itself, and does not create or rewrite evidence documents. Missing persisted evidence
+is `unverified` even when a valid pinned compiler copy exists. Validation ignores any status claim
+in the file, rejects forged `effectiveProjectSemantics: "verified"`, recomputes the SFC inventory
+and configuration digest, and checks the pinned artifact digest. A digest is an integrity check, not
+authorization of the project's build entry.
 
-Until such an integration exists, users must treat compiler semantics as unverified. Type Tune
-continues to reject moves blocked by unresolved Vue content; no configuration flag or
-self-declaration can override that restriction. TypeScript-only scanning does not require Vue
-evidence or a Node runtime. Normal scan and plan do not execute Vue build configuration; apply's
-existing compiler validation is a separate operation and may invoke project-local compilers.
+### Establishment versus validation
+
+- **Establishment** (`establish-vue-compiler-evidence`) may probe the supplied compiler artifact,
+  pin a copy under `.type-tune/`, and write the evidence document.
+- **Validation** (`validate_vue_compiler_evidence`, used by scan and apply) reads the persisted
+  document and recomputes current inputs. It never runs as an implicit establish step.
+
+## Outcomes
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `status` | `verified` / `unsupported` / `unverified` | Analysis profile outcome |
+| `effectiveProjectSemantics` | always `unverified` (this milestone) | Effective build semantics; never inferred from artifact, profile, or fail-closed `status` values |
+
+Missing, unsupported, stale, forged, or incomplete evidence on a project that contains Vue SFCs
+produces an `unresolvedVueSfc` limitation. TypeScript-only projects never require Vue evidence or
+Node for native scanning.
+
+## Filesystem safety for establishment writes
+
+Writes under `.type-tune/` reject destination symlinks (including broken symlinks), refuse to treat
+a regular file as the evidence directory, and refuse paths that escape the canonical project root.
+Artifacts and JSON are staged with `create_new` temporary files and installed with `rename`.
+Best-effort single-file atomic replacement is supported; this is **not** a claim of complete TOCTOU
+race resistance. If installation fails mid-way, subsequent validation fail-closes rather than
+treating partial output as verified evidence. Previous valid evidence may be left inconsistent with
+a newly replaced compiler file; that inconsistency yields `unverified`, not authorization.
+
+Platform notes: Unix rename replaces a regular file atomically within a directory. Windows may
+remove the destination before rename. Concurrent directory substitution after pre-write checks is
+outside the guaranteed boundary; document rather than claim complete race freedom.
+
+## Supported contract (analysis profile)
+
+- Vue 3 with the pinned `@vue/compiler-dom` 3.5.45 artifact
+- Integration identity `type-tune-vue-verified-profile-v1`
+- Default delimiters `{{` `}}` for the controlled profile (not proven for the project build)
+- No custom compiler transforms
+- No SFC preprocessing
+- No executable Vite, Vue CLI, or Nuxt configuration at the project root
+
+Ordinary Vite, Vue CLI, and Nuxt apps remain unsupported for effective semantics. Dynamic template
+expressions remain `unresolvedVueSfc` until Issue #52.
+
+## Trust assumptions
+
+Trusted: the Type Tune binary, the operating system, and Node.js on PATH during establishment.
+Untrusted: project configuration, project plugins, package lifecycle scripts, user-authored evidence
+JSON, and any claim that absence of config files implies default compiler options.
+
+## Plan freshness
+
+Native plans may record `vueEvidenceFingerprint` only when effective semantics are verified. In this
+milestone that field is omitted for Vue projects. Reviewed apply revalidates evidence before
+mutation. Historical native plans without the field and compiler-bridge plans keep their previous
+contracts. Missing Vue evidence is never interpreted as verified.
+
+## Reproducible profile example
+
+```sh
+# Establishes an analysis profile; effective build semantics stay unverified.
+node -p "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})"
+type-tune establish-vue-compiler-evidence --project . --compiler "$COMPILER"
+type-tune scan --project tsconfig.json --format json
+# Expect unresolvedVueSfc until a trusted build integration lands.
+```
+
+Why a package pin is insufficient: the same SFC text is static under default delimiters and an
+expression under custom `[[` `]]` delimiters. A lockfile version cannot prove which options the
+project build used.

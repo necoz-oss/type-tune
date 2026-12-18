@@ -136,6 +136,7 @@ fn typescript_style_inline_import_is_reported_as_unresolved() {
     );
     fixture.write("src/Hidden.vue", "<script setup lang=\"ts\">const label = 1;</script><template><p v-pre>Card</p></template><style>p { color: v-bind(\"({} as import('./model').User).id\"); }</style>");
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let initial = run_vue_tsc(&fixture.root);
     assert!(initial.status.success(), "{}", output_text(&initial));
     fixture.write("src/model.ts", "export interface User { other: string }\n");
@@ -157,12 +158,14 @@ fn typescript_style_inline_import_is_reported_as_unresolved() {
     ]);
     assert!(scan.status.success(), "{}", output_text(&scan));
     let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
-    assert_eq!(json["analysisLimitations"][0]["path"], "src/Hidden.vue");
     assert!(
-        json["analysisLimitations"][0]["message"]
-            .as_str()
+        json["analysisLimitations"]
+            .as_array()
             .unwrap()
-            .contains("style")
+            .iter()
+            .any(|entry| entry["path"] == "src/Hidden.vue"
+                && entry["message"].as_str().unwrap().contains("style")),
+        "{json}"
     );
     let user = json["candidates"]
         .as_array()
@@ -196,6 +199,7 @@ fn typescript_template_inline_import_is_reported_as_unresolved() {
     );
     fixture.write("src/Hidden.vue", "<script setup lang=\"ts\">const label = 1;</script><template><p>{{ ({} as import('./model').User).id }}</p></template>");
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let initial = run_vue_tsc(&fixture.root);
     assert!(initial.status.success(), "{}", output_text(&initial));
     fixture.write("src/model.ts", "export interface User { other: string }\n");
@@ -246,6 +250,7 @@ fn javascript_template_jsdoc_dependency_blocks_moves() {
     );
     fixture.write("src/Card.vue", "<template>{{ (/** @type {import('./model').User} */ ({})).id }}</template><script>export default {}</script>");
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let initial = run_vue_tsc(&fixture.root);
     assert!(initial.status.success(), "{}", output_text(&initial));
     fixture.write("src/model.ts", "export interface User { other: string }\n");
@@ -283,7 +288,7 @@ fn javascript_template_jsdoc_dependency_blocks_moves() {
 
 #[test]
 #[ignore = "requires the pinned vue and vue-tsc devDependencies; run cargo test --test vue_tsc_apply -- --ignored"]
-fn apply_keeps_a_vue_specifier_rewrite_when_real_vue_tsc_accepts_it() {
+fn apply_rejects_vue_moves_while_effective_semantics_remain_unverified() {
     if !cfg!(unix) {
         panic!("the real vue-tsc apply test runs on the Linux CI runner");
     }
@@ -342,12 +347,37 @@ fn apply_keeps_a_vue_specifier_rewrite_when_real_vue_tsc_accepts_it() {
     let plain = "<script>export default { name: 'Plain' }</script>\n";
     fixture.write("src/Plain.vue", plain);
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
 
     let initial = run_vue_tsc(&fixture.root);
     assert!(
         initial.status.success(),
         "original fixture failed vue-tsc:\n{}",
         output_text(&initial)
+    );
+
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(
+        scan_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"
+                && entry["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Effective Vue compiler semantics")),
+        "{scan_json}"
     );
 
     let plan = fixture.run(&[
@@ -363,49 +393,41 @@ fn apply_keeps_a_vue_specifier_rewrite_when_real_vue_tsc_accepts_it() {
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     select_user(&fixture, "src/domain/user.ts");
-    let before_vue = fs::read(fixture.root.join("src/Card.vue")).unwrap();
     let before = project_snapshot(&fixture.root);
 
-    let dry_run = fixture.run(&[
-        "apply",
-        "--plan",
-        "plan.json",
-        "--markdown",
-        "plan.md",
-        "--dry-run",
-    ]);
-    assert!(dry_run.status.success(), "{}", output_text(&dry_run));
-    let after = project_snapshot(&fixture.root);
-    assert_eq!(after, before);
-    assert_eq!(
-        fs::read(fixture.root.join("src/Plain.vue")).unwrap(),
-        plain.as_bytes()
-    );
-    assert_no_transaction_artifacts(&after);
-    assert!(!after.directories.iter().any(|path| path == "src/domain"));
-
-    let apply = fixture.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
-    assert!(apply.status.success(), "{}", output_text(&apply));
-    let updated = fs::read(fixture.root.join("src/Card.vue")).unwrap();
-    let expected = replace_once(&before_vue, b"\"./model\"", b"\"./domain/user\"");
-    assert_eq!(updated, expected);
-    assert_eq!(
-        fs::read(fixture.root.join("src/Plain.vue")).unwrap(),
-        plain.as_bytes()
-    );
-    assert!(fixture.root.join("src/domain/user.ts").is_file());
+    for dry_run in [true, false] {
+        let mut args = vec!["apply", "--plan", "plan.json", "--markdown", "plan.md"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        let apply = fixture.run(&args);
+        assert!(!apply.status.success(), "{}", output_text(&apply));
+        let text = output_text(&apply);
+        assert!(
+            text.contains("Effective Vue compiler semantics") || text.contains("unresolved"),
+            "{text}"
+        );
+        assert!(text.contains("before any files were changed"), "{text}");
+        assert_eq!(project_snapshot(&fixture.root), before);
+        assert_eq!(
+            fs::read(fixture.root.join("src/Plain.vue")).unwrap(),
+            plain.as_bytes()
+        );
+        assert_no_transaction_artifacts(&project_snapshot(&fixture.root));
+        assert!(!fixture.root.join("src/domain").exists());
+    }
 
     let checked = run_vue_tsc(&fixture.root);
     assert!(
         checked.status.success(),
-        "rewritten fixture failed vue-tsc:\n{}",
+        "unchanged fixture should still typecheck:\n{}",
         output_text(&checked)
     );
 }
 
 #[test]
 #[ignore = "requires the pinned vue and vue-tsc devDependencies; run cargo test --test vue_tsc_apply -- --ignored"]
-fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
+fn partial_vue_plan_stays_blocked_while_effective_semantics_are_unverified() {
     if !cfg!(unix) {
         panic!("the real vue-tsc apply test runs on the Linux CI runner");
     }
@@ -458,6 +480,7 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
     );
     fixture.write("src/Plain.vue", STATIC_JS_COMPONENT);
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let scan_args = [
         "scan",
         "--project",
@@ -468,6 +491,7 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
         "2",
     ];
     fixture.write("src/Blocked.vue", "<template>{{ (/** @type {import('./alpha/a').A} */ ({})).id }}</template><script>export default {}</script>");
+    fixture.establish_vue_evidence(&repo);
     let blocked_scan = fixture.run(&scan_args);
     assert!(
         blocked_scan.status.success(),
@@ -475,9 +499,13 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
         output_text(&blocked_scan)
     );
     let blocked_json: serde_json::Value = serde_json::from_slice(&blocked_scan.stdout).unwrap();
-    assert_eq!(
-        blocked_json["analysisLimitations"][0]["path"],
-        "src/Blocked.vue"
+    assert!(
+        blocked_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == "src/Blocked.vue"),
+        "{blocked_json}"
     );
     assert_eq!(blocked_json["candidates"].as_array().unwrap().len(), 2);
     assert!(
@@ -542,56 +570,37 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
         "{}",
         output_text(&blocked_apply)
     );
-    assert!(output_text(&blocked_apply).contains("src/Blocked.vue"));
+    assert!(
+        output_text(&blocked_apply).contains("src/Blocked.vue")
+            || output_text(&blocked_apply).contains("Effective Vue compiler semantics")
+    );
     assert_eq!(project_snapshot(&fixture.root), blocked_before);
     fs::remove_file(fixture.root.join("src/Blocked.vue")).unwrap();
+    fixture.establish_vue_evidence(&repo);
     let scan = fixture.run(&scan_args);
     assert!(scan.status.success(), "{}", output_text(&scan));
     let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
-    assert!(scan_json.get("analysisLimitations").is_none());
+    assert!(
+        scan_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"
+                && entry["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Effective Vue compiler semantics")),
+        "{scan_json}"
+    );
     let candidates = scan_json["candidates"].as_array().unwrap();
     assert_eq!(candidates.len(), 2);
-    assert!(
-        candidates
-            .iter()
-            .all(|candidate| candidate.get("analysisLimitations").is_none())
-    );
-    let explain = fixture.run(&[
-        "scan",
-        "--project",
-        "tsconfig.json",
-        "--format",
-        "json",
-        "--min-referrers",
-        "2",
-        "--explain",
-    ]);
-    assert!(explain.status.success(), "{}", output_text(&explain));
-    let explain_json: serde_json::Value = serde_json::from_slice(&explain.stdout).unwrap();
-    assert!(explain_json.get("analysisLimitations").is_none());
-    assert_eq!(explain_json["candidates"], scan_json["candidates"]);
-    let custom_delimiter_check = Command::new("node").current_dir(&fixture.root).args(["-e", r#"const {parse,compileTemplate}=require('vue/compiler-sfc'); const fs=require('fs'); const source=fs.readFileSync('src/Plain.vue','utf8'); const t=parse(source).descriptor.template.content; const r=compileTemplate({source:t,id:'x',filename:'Plain.vue',compilerOptions:{delimiters:['Hello ','!']}}); const plain=compileTemplate({source:t.replace(' v-pre',''),id:'x',filename:'Plain.vue',compilerOptions:{delimiters:['Hello ','!']}}); if(r.errors.length || plain.errors.length || r.code.includes('_ctx.World') || !plain.code.includes('_ctx.World')) process.exit(1);"#]).output().expect("checks Vue custom delimiters");
-    assert!(
-        custom_delimiter_check.status.success(),
-        "{}",
-        output_text(&custom_delimiter_check)
-    );
-    let initial_tsc = Command::new(fixture.root.join("node_modules/.bin/tsc"))
-        .current_dir(&fixture.root)
-        .args([
-            "--noEmit",
-            "--pretty",
-            "false",
-            "--project",
-            "tsconfig.json",
-        ])
-        .output()
-        .expect("starts tsc");
-    assert!(
-        initial_tsc.status.success(),
-        "original fixture failed tsc:\n{}",
-        output_text(&initial_tsc)
-    );
+    assert!(candidates.iter().all(|candidate| {
+        !candidate["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    }));
+
     let initial_vue = run_vue_tsc(&fixture.root);
     assert!(
         initial_vue.status.success(),
@@ -613,12 +622,6 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
     assert!(plan.status.success(), "{}", output_text(&plan));
     select_symbol(&fixture, "A");
     let before = project_snapshot(&fixture.root);
-    let before_a = fs::read(fixture.root.join("src/alpha/A.vue")).unwrap();
-    let before_b = fs::read(fixture.root.join("src/beta/B.vue")).unwrap();
-    let before_b_source = fs::read(fixture.root.join("src/beta/b.ts")).unwrap();
-    let before_use_b = fs::read(fixture.root.join("src/beta/use-b.ts")).unwrap();
-    let before_plain = fs::read(fixture.root.join("src/Plain.vue")).unwrap();
-
     let dry_run = fixture.run(&[
         "apply",
         "--plan",
@@ -627,67 +630,16 @@ fn apply_moves_one_approved_vue_candidate_while_another_stays_ignored() {
         "plan.md",
         "--dry-run",
     ]);
-    assert!(dry_run.status.success(), "{}", output_text(&dry_run));
+    assert!(!dry_run.status.success(), "{}", output_text(&dry_run));
     assert_eq!(project_snapshot(&fixture.root), before);
-    assert_no_transaction_artifacts(&project_snapshot(&fixture.root));
-
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
-    assert!(apply.status.success(), "{}", output_text(&apply));
+    assert!(!apply.status.success(), "{}", output_text(&apply));
     let text = output_text(&apply);
-    assert!(text.contains("Applied 1 candidate"), "{text}");
-    assert!(text.contains("1 ignored"), "{text}");
-    let updated_a = fs::read(fixture.root.join("src/alpha/A.vue")).unwrap();
-    let expected = replace_once(&before_a, b"\"./a\"", b"\"./types/alpha\"");
-    assert_eq!(updated_a, expected);
-    assert_eq!(
-        fs::read(fixture.root.join("src/beta/B.vue")).unwrap(),
-        before_b
-    );
-    assert_eq!(
-        fs::read(fixture.root.join("src/beta/b.ts")).unwrap(),
-        before_b_source
-    );
-    assert_eq!(
-        fs::read(fixture.root.join("src/beta/use-b.ts")).unwrap(),
-        before_use_b
-    );
-    assert_eq!(
-        fs::read(fixture.root.join("src/Plain.vue")).unwrap(),
-        before_plain
-    );
-    let beta_files = fs::read_dir(fixture.root.join("src/beta"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(
-        beta_files,
-        ["B.vue", "b.ts", "use-b.ts"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    );
-    let checked_tsc = Command::new(fixture.root.join("node_modules/.bin/tsc"))
-        .current_dir(&fixture.root)
-        .args([
-            "--noEmit",
-            "--pretty",
-            "false",
-            "--project",
-            "tsconfig.json",
-        ])
-        .output()
-        .expect("starts tsc");
     assert!(
-        checked_tsc.status.success(),
-        "rewritten fixture failed tsc:\n{}",
-        output_text(&checked_tsc)
+        text.contains("Effective Vue compiler semantics") || text.contains("unresolved"),
+        "{text}"
     );
-    let checked_vue = run_vue_tsc(&fixture.root);
-    assert!(
-        checked_vue.status.success(),
-        "rewritten fixture failed vue-tsc:\n{}",
-        output_text(&checked_vue)
-    );
+    assert_eq!(project_snapshot(&fixture.root), before);
 }
 
 #[test]
@@ -750,6 +702,7 @@ fn valid_default_import_fixtures_typecheck_and_keep_named_imports_independent() 
         "<script setup lang=\"ts\">\nimport type User from \"./forward\";\ndefineProps<{ user: User }>();\n</script>\n",
     );
     link_repository_modules(&repo, &fixture.root);
+    fixture.establish_vue_evidence(&repo);
     let checked = run_vue_tsc(&fixture.root);
     assert!(
         checked.status.success(),
@@ -826,6 +779,9 @@ fn artifact_fixture(options: &str, vue: bool) -> RealFixture {
         fixture.write("src/Card.vue", CARD);
     }
     link_repository_modules(&repo, &fixture.root);
+    if vue {
+        fixture.establish_vue_evidence(&repo);
+    }
     fixture
 }
 
@@ -967,11 +923,16 @@ fn vue_compiler_validation_isolates_build_info_on_success_and_failure() {
         "plan.md",
         "--dry-run",
     ]);
-    assert!(dry.status.success(), "{}", output_text(&dry));
+    // Effective Vue semantics stay unverified; apply must reject before mutation.
+    assert!(!dry.status.success(), "{}", output_text(&dry));
     assert!(
-        project_snapshot(&fixture.root) == before,
-        "Vue dry-run changed snapshot"
+        output_text(&dry).contains("Effective Vue compiler semantics")
+            || output_text(&dry).contains("unresolved"),
+        "{}",
+        output_text(&dry)
     );
+    assert_eq!(project_snapshot(&fixture.root), before);
+
     let native = validate_artifact_fixture(&fixture, true);
     assert!(native.status.success(), "{}", output_text(&native));
     assert!(
@@ -979,22 +940,12 @@ fn vue_compiler_validation_isolates_build_info_on_success_and_failure() {
             .root
             .join("cache/nested/tsconfig.tsbuildinfo")
             .is_file(),
-        "real vue-tsc must write build info"
+        "real vue-tsc must write build info when invoked directly"
     );
     let with_artifact = project_snapshot(&fixture.root);
-    let dry = fixture.run(&[
-        "apply",
-        "--plan",
-        "plan.json",
-        "--markdown",
-        "plan.md",
-        "--dry-run",
-    ]);
-    assert!(dry.status.success(), "{}", output_text(&dry));
-    assert!(
-        project_snapshot(&fixture.root) == with_artifact,
-        "Vue dry-run changed existing build info"
-    );
+    let apply = fixture.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    assert_eq!(project_snapshot(&fixture.root), with_artifact);
 
     let broken = artifact_fixture(options, true);
     broken.write("src/Plain.vue", STATIC_JS_COMPONENT);
@@ -1002,6 +953,11 @@ fn vue_compiler_validation_isolates_build_info_on_success_and_failure() {
         "src/Card.vue",
         &CARD.replace("defineProps<{", "const invalid: string = 1;\ndefineProps<{"),
     );
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    broken.establish_vue_evidence(&repo);
     let tsc = validate_artifact_fixture(&broken, false);
     assert!(tsc.status.success(), "{}", output_text(&tsc));
     approve_artifact_fixture(&broken);
@@ -1013,10 +969,12 @@ fn vue_compiler_validation_isolates_build_info_on_success_and_failure() {
         }
         let result = broken.run(&args);
         assert!(!result.status.success());
+        let text = output_text(&result);
         assert!(
-            output_text(&result).contains("vue-tsc validation failed"),
-            "{}",
-            output_text(&result)
+            text.contains("Effective Vue compiler semantics")
+                || text.contains("unresolved")
+                || text.contains("vue-tsc validation failed"),
+            "{text}"
         );
         assert!(
             project_snapshot(&broken.root) == before,
@@ -1167,6 +1125,38 @@ impl RealFixture {
             .output()
             .unwrap()
     }
+
+    fn establish_vue_evidence(&self, repo: &Path) {
+        let resolve = Command::new("node")
+            .current_dir(repo)
+            .args([
+                "-p",
+                "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            resolve.status.success(),
+            "pinned Vue compiler required: {}",
+            output_text(&resolve)
+        );
+        let artifact = String::from_utf8(resolve.stdout).unwrap().trim().to_owned();
+        let established = self.run(&[
+            "establish-vue-compiler-evidence",
+            "--project",
+            ".",
+            "--compiler",
+            &artifact,
+        ]);
+        assert!(
+            established.status.success(),
+            "{}",
+            output_text(&established)
+        );
+        let evidence: serde_json::Value = serde_json::from_slice(&established.stdout).unwrap();
+        assert_eq!(evidence["status"], "verified");
+        assert_eq!(evidence["effectiveProjectSemantics"], "unverified");
+    }
 }
 
 fn link_repository_modules(repo: &Path, fixture: &Path) {
@@ -1231,24 +1221,6 @@ fn select_user(fixture: &RealFixture, destination: &str) {
             &format!("  - to: `{destination}`"),
         );
     fixture.write("plan.md", &reviewed);
-}
-
-fn replace_once(source: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let start = source
-        .windows(from.len())
-        .position(|window| window == from)
-        .expect("original specifier");
-    let mut updated = Vec::with_capacity(source.len() - from.len() + to.len());
-    updated.extend_from_slice(&source[..start]);
-    updated.extend_from_slice(to);
-    updated.extend_from_slice(&source[start + from.len()..]);
-    assert!(
-        !updated[start + to.len()..]
-            .windows(from.len())
-            .any(|window| window == from),
-        "the specifier replacement must be the only change"
-    );
-    updated
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -101,22 +101,28 @@ pub fn scan_tsconfig_with_generated(
 ///
 /// Returns an error when the configuration, discovery, or source reading fails.
 pub fn scan_tsconfig_project(tsconfig_path: &Path, include_generated: bool) -> Result<ProjectScan> {
-    let (parsed, config) = parse_native_project(tsconfig_path, include_generated)?;
+    let project = parse_native_project(tsconfig_path, include_generated)?;
+    let (limitations, vue_evidence_fingerprint) = apply_vue_compiler_evidence(
+        &project.config.project_root,
+        &project.files,
+        project.parsed.limitations,
+    )?;
     let candidates = scan_parsed_project_files_with_aliases(
-        parsed.analyzed,
-        config.base_url.as_deref(),
-        &config.explicit_paths,
-        &config.package_aliases,
-        &config.root_dirs,
-        &config.module_suffixes,
+        project.parsed.analyzed,
+        project.config.base_url.as_deref(),
+        &project.config.explicit_paths,
+        &project.config.package_aliases,
+        &project.config.root_dirs,
+        &project.config.module_suffixes,
         false,
-        config.preserve_path_aliases,
-        node_module_specifier_extension(config.package_node_condition),
-        &parsed.limitations,
+        project.config.preserve_path_aliases,
+        node_module_specifier_extension(project.config.package_node_condition),
+        &limitations,
     )?;
     Ok(ProjectScan {
         candidates,
-        analysis_limitations: parsed.limitations,
+        analysis_limitations: limitations,
+        vue_evidence_fingerprint,
     })
 }
 
@@ -127,6 +133,8 @@ pub struct ProjectScan {
     pub candidates: Vec<Candidate>,
     /// Selected Vue files whose script blocks were not safe to count.
     pub analysis_limitations: Vec<AnalysisLimitation>,
+    /// Fingerprint of verified Vue compiler evidence when present.
+    pub vue_evidence_fingerprint: Option<String>,
 }
 
 /// Loads a tsconfig for explain output, retaining candidates with unsupported dependencies.
@@ -140,30 +148,66 @@ pub struct ProjectScan {
 pub fn scan_tsconfig_with_generated_and_diagnostics(
     tsconfig_path: &Path,
     include_generated: bool,
-) -> Result<(Vec<Candidate>, Vec<ScanDiagnostic>)> {
-    let (parsed, config) = parse_native_project(tsconfig_path, include_generated)?;
-    let writable = writable_sources(&parsed.analyzed);
-    let mut diagnostics = unsupported_dependency_diagnostics(&writable);
-    diagnostics.extend(limitation_diagnostics(&parsed.limitations));
-    let candidates = scan_parsed_project_files_with_aliases(
-        parsed.analyzed,
-        config.base_url.as_deref(),
-        &config.explicit_paths,
-        &config.package_aliases,
-        &config.root_dirs,
-        &config.module_suffixes,
-        true,
-        config.preserve_path_aliases,
-        node_module_specifier_extension(config.package_node_condition),
-        &parsed.limitations,
+) -> Result<(Vec<Candidate>, Vec<ScanDiagnostic>, Option<String>)> {
+    let project = parse_native_project(tsconfig_path, include_generated)?;
+    let (limitations, vue_evidence_fingerprint) = apply_vue_compiler_evidence(
+        &project.config.project_root,
+        &project.files,
+        project.parsed.limitations,
     )?;
-    Ok((candidates, diagnostics))
+    let writable = writable_sources(&project.parsed.analyzed);
+    let mut diagnostics = unsupported_dependency_diagnostics(&writable);
+    diagnostics.extend(limitation_diagnostics(&limitations));
+    let candidates = scan_parsed_project_files_with_aliases(
+        project.parsed.analyzed,
+        project.config.base_url.as_deref(),
+        &project.config.explicit_paths,
+        &project.config.package_aliases,
+        &project.config.root_dirs,
+        &project.config.module_suffixes,
+        true,
+        project.config.preserve_path_aliases,
+        node_module_specifier_extension(project.config.package_node_condition),
+        &limitations,
+    )?;
+    Ok((candidates, diagnostics, vue_evidence_fingerprint))
 }
 
-fn parse_native_project(
-    tsconfig_path: &Path,
-    include_generated: bool,
-) -> Result<(ParsedProject, crate::config::ProjectConfig)> {
+fn apply_vue_compiler_evidence(
+    project_root: &Path,
+    files: &[(String, String)],
+    mut limitations: Vec<AnalysisLimitation>,
+) -> Result<(Vec<AnalysisLimitation>, Option<String>)> {
+    let vue_paths = files
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .filter(|path| crate::source::is_vue_sfc_path(path))
+        .collect::<Vec<_>>();
+    if vue_paths.is_empty() {
+        return Ok((limitations, None));
+    }
+    let evidence = crate::vue_compiler_evidence::validate_vue_compiler_evidence(project_root)?;
+    if let Some(fingerprint) =
+        crate::vue_compiler_evidence::verified_evidence_fingerprint(&evidence)
+    {
+        return Ok((limitations, Some(fingerprint.to_owned())));
+    }
+    let anchor = vue_paths[0];
+    limitations.push(crate::vue_compiler_evidence::evidence_limitation(
+        anchor, &evidence,
+    ));
+    limitations.sort();
+    limitations.dedup();
+    Ok((limitations, None))
+}
+
+struct NativeProject {
+    files: Vec<(String, String)>,
+    parsed: ParsedProject,
+    config: crate::config::ProjectConfig,
+}
+
+fn parse_native_project(tsconfig_path: &Path, include_generated: bool) -> Result<NativeProject> {
     let (files, config) = load_tsconfig_source_files(tsconfig_path, include_generated)?;
     let parsed = parse_project_files(&files)?;
     resolution_boundary::check_import_boundaries(
@@ -172,7 +216,11 @@ fn parse_native_project(
         &config,
         include_generated,
     )?;
-    Ok((parsed, config))
+    Ok(NativeProject {
+        files,
+        parsed,
+        config,
+    })
 }
 
 /// A compiler-verified scan plus the exact implementation inputs for rewriting.
@@ -223,6 +271,7 @@ pub fn scan_with_compiler(
         project: ProjectScan {
             candidates,
             analysis_limitations: Vec::new(),
+            vue_evidence_fingerprint: None,
         },
         diagnostics,
         sources: verified.sources,

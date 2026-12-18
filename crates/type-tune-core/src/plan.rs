@@ -70,7 +70,15 @@ pub struct PlanEntry {
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PlanResolution {
     /// Native Rust analysis.
-    Native,
+    Native {
+        /// Digest of verified Vue compiler evidence when the plan scanned Vue SFCs.
+        #[serde(
+            default,
+            rename = "vueEvidenceFingerprint",
+            skip_serializing_if = "Option::is_none"
+        )]
+        vue_evidence_fingerprint: Option<String>,
+    },
     /// Guarded TypeScript compiler evidence.
     CompilerBridge {
         /// Digest of the source inventory, compiler inputs, and resolution edges.
@@ -84,7 +92,7 @@ impl PlanResolution {
     #[must_use]
     pub const fn mode(&self) -> ResolutionMode {
         match self {
-            Self::Native => ResolutionMode::Native,
+            Self::Native { .. } => ResolutionMode::Native,
             Self::CompilerBridge { .. } => ResolutionMode::CompilerBridge,
         }
     }
@@ -148,7 +156,9 @@ pub fn build_plan(
         candidates,
         sources,
         options,
-        PlanResolution::Native,
+        PlanResolution::Native {
+            vue_evidence_fingerprint: None,
+        },
     )
 }
 
@@ -219,12 +229,22 @@ pub fn build_plan_with_resolution(
 }
 
 fn resolution_contract(resolution: Option<&PlanResolution>) -> Result<Option<String>> {
-    if let Some(PlanResolution::CompilerBridge { graph_fingerprint }) = resolution
-        && !crate::compiler_bridge::valid_digest(graph_fingerprint)
-    {
-        return Err(TypeTuneError::new(
-            "Invalid plan compiler graph fingerprint. Regenerate the plan.",
-        ));
+    match resolution {
+        Some(PlanResolution::CompilerBridge { graph_fingerprint })
+            if !crate::compiler_bridge::valid_digest(graph_fingerprint) =>
+        {
+            return Err(TypeTuneError::new(
+                "Invalid plan compiler graph fingerprint. Regenerate the plan.",
+            ));
+        }
+        Some(PlanResolution::Native {
+            vue_evidence_fingerprint: Some(fingerprint),
+        }) if !crate::compiler_bridge::valid_digest(fingerprint) => {
+            return Err(TypeTuneError::new(
+                "Invalid plan Vue compiler evidence fingerprint. Regenerate the plan.",
+            ));
+        }
+        _ => {}
     }
     resolution
         .map(serde_json::to_string)

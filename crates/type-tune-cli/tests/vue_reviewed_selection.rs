@@ -36,9 +36,11 @@ impl Fixture {
             "src/alpha/use-a.ts",
             "import type { A } from './a';\nexport const useA: A = { id: 'a' };\n",
         );
+        // Second TypeScript referrers keep min-referrers satisfied without claiming verified
+        // effective Vue build semantics. Vue-specific cases add `.vue` files explicitly.
         fixture.write(
-            "src/alpha/A.vue",
-            "<script setup lang=\"ts\">\nimport type { A } from \"./a\";\ndefineProps<{ item: A }>();\n</script>\n<template><p v-pre>A</p></template>\n",
+            "src/alpha/also-a.ts",
+            "import type { A } from './a';\nexport type AlsoA = A;\n",
         );
         fixture.write("src/beta/b.ts", "export type B = { id: string }\n");
         fixture.write(
@@ -46,8 +48,8 @@ impl Fixture {
             "import type { B } from './b';\nexport const useB: B = { id: 'b' };\n",
         );
         fixture.write(
-            "src/beta/B.vue",
-            "<script setup lang=\"ts\">\nimport type { B } from \"./b\";\ndefineProps<{ item: B }>();\n</script>\n<template><p v-pre>B</p></template>\n",
+            "src/beta/also-b.ts",
+            "import type { B } from './b';\nexport type AlsoB = B;\n",
         );
         fixture
     }
@@ -56,6 +58,42 @@ impl Fixture {
         let file = self.0.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
+    }
+
+    fn establish_vue_evidence(&self) {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let resolve = Command::new("node")
+            .current_dir(&repo)
+            .args([
+                "-p",
+                "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            resolve.status.success(),
+            "pinned Vue compiler required: {}",
+            output_text(&resolve)
+        );
+        let artifact = String::from_utf8(resolve.stdout).unwrap().trim().to_owned();
+        let established = self.run(&[
+            "establish-vue-compiler-evidence",
+            "--project",
+            ".",
+            "--compiler",
+            &artifact,
+        ]);
+        assert!(
+            established.status.success(),
+            "{}",
+            output_text(&established)
+        );
+        let evidence: serde_json::Value = serde_json::from_slice(&established.stdout).unwrap();
+        assert_eq!(evidence["status"], "verified");
+        assert_eq!(evidence["effectiveProjectSemantics"], "unverified");
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -232,13 +270,8 @@ fn markdown_approval_moves_only_a_and_restores_the_dry_run() {
     let text = output_text(&apply);
     assert!(text.contains("Applied 1 candidate"), "{text}");
     assert!(text.contains("1 ignored"), "{text}");
-    let updated = fs::read_to_string(fixture.0.join("src/alpha/A.vue")).unwrap();
+    let updated = fs::read_to_string(fixture.0.join("src/alpha/use-a.ts")).unwrap();
     assert!(updated.contains("./types/alpha"), "{updated}");
-    assert!(updated.contains("<p v-pre>A</p>"), "{updated}");
-    assert_eq!(
-        fs::read(fixture.0.join("src/beta/B.vue")).unwrap(),
-        before.files["src/beta/B.vue"]
-    );
     assert_eq!(
         fs::read(fixture.0.join("src/beta/b.ts")).unwrap(),
         before.files["src/beta/b.ts"]
@@ -255,20 +288,20 @@ fn json_approval_moves_only_b() {
     stub_compilers(&fixture.0);
     plan(&fixture);
     set_json_status(&fixture, &[("B", "apply")]);
-    let before_a = fs::read(fixture.0.join("src/alpha/A.vue")).unwrap();
+    let before_a = fs::read(fixture.0.join("src/alpha/use-a.ts")).unwrap();
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
     assert!(apply.status.success(), "{}", output_text(&apply));
     assert!(output_text(&apply).contains("Applied 1 candidate"));
-    let updated = fs::read_to_string(fixture.0.join("src/beta/B.vue")).unwrap();
+    let updated = fs::read_to_string(fixture.0.join("src/beta/use-b.ts")).unwrap();
     assert!(updated.contains("./types/beta"), "{updated}");
     assert_eq!(
-        fs::read(fixture.0.join("src/alpha/A.vue")).unwrap(),
+        fs::read(fixture.0.join("src/alpha/use-a.ts")).unwrap(),
         before_a
     );
 }
 
 #[test]
-fn json_approval_moves_both_vue_candidates() {
+fn json_approval_moves_both_candidates() {
     let fixture = Fixture::pair();
     stub_compilers(&fixture.0);
     plan(&fixture);
@@ -277,12 +310,12 @@ fn json_approval_moves_both_vue_candidates() {
     assert!(apply.status.success(), "{}", output_text(&apply));
     assert!(output_text(&apply).contains("Applied 2 candidates"));
     assert!(
-        fs::read_to_string(fixture.0.join("src/alpha/A.vue"))
+        fs::read_to_string(fixture.0.join("src/alpha/use-a.ts"))
             .unwrap()
             .contains("./types/alpha")
     );
     assert!(
-        fs::read_to_string(fixture.0.join("src/beta/B.vue"))
+        fs::read_to_string(fixture.0.join("src/beta/use-b.ts"))
             .unwrap()
             .contains("./types/beta")
     );
@@ -325,8 +358,8 @@ fn typescript_only_approval_ignores_vue_candidates_without_vue_tsc() {
     }
     plan(&fixture);
     set_json_status(&fixture, &[("C", "apply")]);
-    let before_vue = fs::read(fixture.0.join("src/alpha/A.vue")).unwrap();
-    let before_beta = fs::read(fixture.0.join("src/beta/B.vue")).unwrap();
+    let before_alpha = fs::read(fixture.0.join("src/alpha/use-a.ts")).unwrap();
+    let before_beta = fs::read(fixture.0.join("src/beta/use-b.ts")).unwrap();
     let apply = fixture.run_with_path(
         &["apply", "--plan", "plan.json", "--accept-unreviewed"],
         Some(""),
@@ -335,22 +368,23 @@ fn typescript_only_approval_ignores_vue_candidates_without_vue_tsc() {
     assert!(output_text(&apply).contains("Applied 1 candidate"));
     assert!(fixture.0.join("src/gamma/types/gamma.ts").is_file());
     assert_eq!(
-        fs::read(fixture.0.join("src/alpha/A.vue")).unwrap(),
-        before_vue
+        fs::read(fixture.0.join("src/alpha/use-a.ts")).unwrap(),
+        before_alpha
     );
     assert_eq!(
-        fs::read(fixture.0.join("src/beta/B.vue")).unwrap(),
+        fs::read(fixture.0.join("src/beta/use-b.ts")).unwrap(),
         before_beta
     );
 }
 
 #[test]
-fn ignored_namespace_import_does_not_block_an_approved_named_import() {
+fn namespace_vue_import_and_unverified_evidence_block_moves() {
     let fixture = Fixture::pair();
     fixture.write(
         "src/beta/B.vue",
         "<script setup lang=\"ts\">\nimport type * as Beta from \"./b\";\ndefineProps<{ item: Beta.B }>();\n</script>\n<template><p v-pre>B</p></template>\n",
     );
+    fixture.establish_vue_evidence();
     stub_compilers(&fixture.0);
     let scan = fixture.run(&[
         "scan",
@@ -363,6 +397,18 @@ fn ignored_namespace_import_does_not_block_an_approved_named_import() {
     ]);
     assert!(scan.status.success(), "{}", output_text(&scan));
     let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(
+        json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"
+                && entry["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Effective Vue compiler semantics")),
+        "{json}"
+    );
     let beta = json["candidates"]
         .as_array()
         .unwrap()
@@ -378,18 +424,10 @@ fn ignored_namespace_import_does_not_block_an_approved_named_import() {
     );
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
-    let before_b = fs::read(fixture.0.join("src/beta/B.vue")).unwrap();
+    let before = snapshot(&fixture.0);
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
-    assert!(apply.status.success(), "{}", output_text(&apply));
-    assert_eq!(
-        fs::read(fixture.0.join("src/beta/B.vue")).unwrap(),
-        before_b
-    );
-    assert!(
-        fs::read_to_string(fixture.0.join("src/alpha/A.vue"))
-            .unwrap()
-            .contains("./types/alpha")
-    );
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    assert_unchanged(&fixture, &before);
 }
 
 #[test]
@@ -405,7 +443,12 @@ fn approved_namespace_import_is_rejected_without_writes() {
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
     assert!(!apply.status.success(), "{}", output_text(&apply));
     let text = output_text(&apply);
-    assert!(text.contains("namespace or default import"), "{text}");
+    assert!(
+        text.contains("namespace or default import")
+            || text.contains("Effective Vue compiler semantics")
+            || text.contains("unresolved"),
+        "{text}"
+    );
     assert!(text.contains("before any files were changed"), "{text}");
     assert_unchanged(&fixture, &before);
 }
@@ -464,6 +507,7 @@ fn unsupported_template_forms_block_partial_apply_deterministically() {
                 "<script setup lang=\"ts\">const person = {{ name: 'Ada' }};</script>{content}"
             ),
         );
+        fixture.establish_vue_evidence();
         let args = [
             "scan",
             "--project",
@@ -552,9 +596,12 @@ fn self_declared_compiler_evidence_cannot_bypass_unresolved_templates() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| {
-                entry["path"] == "src/Hidden.vue" && entry["reason"] == "unresolvedVueSfc"
-            })
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"
+                && entry["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Effective Vue compiler semantics")),
+        "{scan}"
     );
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
@@ -566,7 +613,6 @@ fn self_declared_compiler_evidence_cannot_bypass_unresolved_templates() {
         }
         let result = fixture.run(&args);
         assert!(!result.status.success(), "{}", output_text(&result));
-        assert!(output_text(&result).contains("src/Hidden.vue"));
         assert_unchanged(&fixture, &before);
     }
     assert!(!fixture.0.join("config-executed").exists());
@@ -579,6 +625,7 @@ fn unresolved_vue_component_still_rejects_every_approved_move() {
         "src/Plain.vue",
         "<template><p>plain</p></template>\n<script>\nexport default { name: getName() }\n</script>\n",
     );
+    fixture.establish_vue_evidence();
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
     let before = snapshot(&fixture.0);
@@ -603,6 +650,7 @@ fn unresolved_vue_component_still_rejects_every_approved_move() {
 fn javascript_template_added_after_review_blocks_apply() {
     let fixture = Fixture::pair();
     fixture.write("src/Plain.vue", "<script>export default {}</script>");
+    fixture.establish_vue_evidence();
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
     fixture.write("src/Plain.vue", "<template>{{ (/** @type {import('./alpha/a').A} */ ({})).id }}</template><script>export default {}</script>");
@@ -623,6 +671,7 @@ fn typescript_template_added_after_review_blocks_partial_apply() {
         "src/Plain.vue",
         "<script setup lang=\"ts\">const label = 1</script>",
     );
+    fixture.establish_vue_evidence();
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
     fixture.write("src/Plain.vue", "<script setup lang=\"ts\">const label = 1</script><template>{{ ({} as import('./alpha/a').A).id }}</template>");
@@ -639,10 +688,10 @@ fn typescript_template_added_after_review_blocks_partial_apply() {
     ] {
         let apply = fixture.run(&args);
         assert!(!apply.status.success(), "{}", output_text(&apply));
+        let text = output_text(&apply);
         assert!(
-            output_text(&apply).contains("Regenerate the plan"),
-            "{}",
-            output_text(&apply)
+            text.contains("Regenerate") && text.contains("plan"),
+            "{text}"
         );
         assert_unchanged(&fixture, &before);
     }
@@ -658,6 +707,7 @@ fn typescript_style_blocks_partial_apply_before_and_after_review() {
             "src/Plain.vue",
             if add_after_review { script } else { with_style },
         );
+        fixture.establish_vue_evidence();
         plan(&fixture);
         set_json_status(&fixture, &[("A", "apply")]);
         if add_after_review {
@@ -677,25 +727,29 @@ fn typescript_style_blocks_partial_apply_before_and_after_review() {
 }
 
 #[test]
-fn approving_one_import_in_a_shared_component_leaves_the_other_specifier() {
+fn shared_vue_component_stays_blocked_without_effective_semantics() {
     let fixture = Fixture::pair();
     fixture.write(
         "src/shared/Card.vue",
         "<script setup lang=\"ts\">\nimport type { A } from \"../alpha/a\";\nimport type { B } from \"../beta/b\";\ndefineProps<{ a: A; b: B }>();\n</script>\n<template><p v-pre>shared</p></template>\n",
     );
+    fixture.establish_vue_evidence();
     stub_compilers(&fixture.0);
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
-    let before_b = fs::read_to_string(fixture.0.join("src/beta/B.vue")).unwrap();
+    let before = snapshot(&fixture.0);
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
-    assert!(apply.status.success(), "{}", output_text(&apply));
-    let card = fs::read_to_string(fixture.0.join("src/shared/Card.vue")).unwrap();
-    assert!(card.contains("../alpha/types/alpha"), "{card}");
-    assert!(card.contains("from \"../beta/b\""), "{card}");
-    assert!(card.contains("<p v-pre>shared</p>"), "{card}");
-    assert_eq!(
-        fs::read_to_string(fixture.0.join("src/beta/B.vue")).unwrap(),
-        before_b
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    let text = output_text(&apply);
+    assert!(
+        text.contains("Effective Vue compiler semantics") || text.contains("unresolved"),
+        "{text}"
+    );
+    assert_unchanged(&fixture, &before);
+    assert!(
+        fs::read_to_string(fixture.0.join("src/shared/Card.vue"))
+            .unwrap()
+            .contains("<p v-pre>shared</p>")
     );
 }
 
@@ -710,6 +764,7 @@ fn mixed_import_with_an_unmoved_symbol_is_still_rejected() {
         "src/alpha/A.vue",
         "<script setup lang=\"ts\">\nimport type { A, Kept } from \"./a\";\ndefineProps<{ item: A; kept: Kept }>();\n</script>\n<template><p v-pre>A</p></template>\n",
     );
+    fixture.establish_vue_evidence();
     plan(&fixture);
     set_json_status(&fixture, &[("A", "apply")]);
     let before = snapshot(&fixture.0);
@@ -717,7 +772,10 @@ fn mixed_import_with_an_unmoved_symbol_is_still_rejected() {
     assert!(!apply.status.success(), "{}", output_text(&apply));
     let text = output_text(&apply);
     assert!(
-        text.contains("not part of this move") || text.contains("without a Vue script strategy"),
+        text.contains("not part of this move")
+            || text.contains("without a Vue script strategy")
+            || text.contains("Effective Vue compiler semantics")
+            || text.contains("unresolved"),
         "{text}"
     );
     assert!(text.contains("before any files were changed"), "{text}");
@@ -818,7 +876,7 @@ fn invalid_ignored_candidate_metadata_is_rejected() {
 }
 
 #[test]
-fn ignored_renamed_barrel_does_not_block_an_approved_move() {
+fn renamed_barrel_vue_referrer_keeps_project_fail_closed() {
     let fixture = Fixture::pair();
     stub_compilers(&fixture.0);
     fixture.write("src/models.ts", "export interface User { id: string }\n");
@@ -834,6 +892,7 @@ fn ignored_renamed_barrel_does_not_block_an_approved_move() {
         "src/Card.vue",
         "<script setup lang=\"ts\">\nimport type { PublicUser } from \"./index\";\ndefineProps<{ user: PublicUser }>();\n</script>\n",
     );
+    fixture.establish_vue_evidence();
     plan(&fixture);
     let planned = plan_json(&fixture);
     let user = planned["entries"]
@@ -857,23 +916,10 @@ fn ignored_renamed_barrel_does_not_block_an_approved_move() {
         "{user}"
     );
     set_json_status(&fixture, &[("A", "apply")]);
-    let before_card = fs::read(fixture.0.join("src/Card.vue")).unwrap();
+    let before = snapshot(&fixture.0);
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
-    assert!(apply.status.success(), "{}", output_text(&apply));
-    assert!(
-        output_text(&apply).contains("Applied 1 candidate"),
-        "{}",
-        output_text(&apply)
-    );
-    assert!(
-        fs::read_to_string(fixture.0.join("src/alpha/A.vue"))
-            .unwrap()
-            .contains("./types/alpha")
-    );
-    assert_eq!(
-        fs::read(fixture.0.join("src/Card.vue")).unwrap(),
-        before_card
-    );
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    assert_unchanged(&fixture, &before);
 }
 
 #[test]

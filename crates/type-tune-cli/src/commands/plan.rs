@@ -34,7 +34,7 @@ pub(crate) struct PlanCandidateOptions<'a> {
 pub(crate) fn scan_plan_candidates(
     project: &str,
     options: PlanCandidateOptions<'_>,
-) -> type_tune_core::Result<(Vec<Candidate>, Option<BridgeInputs>)> {
+) -> type_tune_core::Result<(Vec<Candidate>, Option<BridgeInputs>, Option<String>)> {
     let analysis = analyze_project(
         Path::new(project),
         options.include_generated,
@@ -42,6 +42,7 @@ pub(crate) fn scan_plan_candidates(
         options.resolution_mode,
     )?;
     let config = analysis.config;
+    let vue_evidence_fingerprint = analysis.scan.vue_evidence_fingerprint.clone();
     let (candidates, _) = type_tune_core::scan::filter_candidates_with_diagnostics(
         analysis.scan.candidates,
         type_tune_core::scan::ScanFilterOptions {
@@ -55,7 +56,7 @@ pub(crate) fn scan_plan_candidates(
             path_aliases: &config.paths,
         },
     );
-    Ok((candidates, analysis.bridge))
+    Ok((candidates, analysis.bridge, vue_evidence_fingerprint))
 }
 
 /// Builds a persisted plan after reading its declaration sources.
@@ -64,6 +65,7 @@ pub(crate) fn build_plan(
     candidates: Vec<Candidate>,
     options: type_tune_core::plan::PlanOptions,
     bridge: Option<&BridgeInputs>,
+    vue_evidence_fingerprint: Option<String>,
 ) -> Result<type_tune_core::plan::PlanFile, String> {
     let native_sources;
     let (sources, resolution) = if let Some(bridge) = bridge {
@@ -75,7 +77,12 @@ pub(crate) fn build_plan(
         )
     } else {
         native_sources = read_candidate_sources(Path::new(project), &candidates)?;
-        (&native_sources, PlanResolution::Native)
+        (
+            &native_sources,
+            PlanResolution::Native {
+                vue_evidence_fingerprint,
+            },
+        )
     };
     type_tune_core::plan::build_plan_with_resolution(
         project.into(),
@@ -245,7 +252,7 @@ pub(crate) fn run_plan() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (candidates, bridge) = match scan_plan_candidates(
+    let (candidates, bridge, vue_evidence_fingerprint) = match scan_plan_candidates(
         project,
         PlanCandidateOptions {
             resolution_mode,
@@ -279,6 +286,7 @@ pub(crate) fn run_plan() -> ExitCode {
             include_generated,
         },
         bridge.as_ref(),
+        vue_evidence_fingerprint,
     ) {
         Ok(plan) => plan,
         Err(error) => {
