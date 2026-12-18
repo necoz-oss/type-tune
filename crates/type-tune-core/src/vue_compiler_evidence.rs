@@ -188,8 +188,8 @@ pub fn establish_vue_compiler_evidence(
     let pinned = evidence_dir.join(PINNED_COMPILER_FILE);
     install_pinned_compiler(&root, compiler_artifact, &pinned)?;
 
-    // Recompute against the pinned in-project copy so validation never loads an external path.
-    let evidence = evaluate_evidence(&root, Some(&pinned), None)?;
+    // Recompute against the pinned in-project copy so later validation never loads an external path.
+    let evidence = evaluate_new_evidence(&root, &pinned)?;
     if evidence.status != "verified" {
         return Ok(evidence);
     }
@@ -197,7 +197,11 @@ pub fn establish_vue_compiler_evidence(
     Ok(evidence)
 }
 
-/// Revalidate evidence for `project_root`, ignoring any status claim stored on disk.
+/// Revalidate previously established and persisted evidence for `project_root`.
+///
+/// Validation never establishes new evidence, never treats a pinned compiler artifact as sufficient
+/// on its own, and never creates or rewrites evidence documents. Missing persisted evidence is
+/// always `unverified`, even when a valid pinned compiler copy is present.
 ///
 /// # Errors
 ///
@@ -205,22 +209,24 @@ pub fn establish_vue_compiler_evidence(
 pub fn validate_vue_compiler_evidence(project_root: &Path) -> Result<VueCompilerEvidence> {
     let root = canonicalize_root(project_root)?;
     let evidence_path = root.join(EVIDENCE_DIR).join(EVIDENCE_FILE);
-    let stored = if path_exists_as_regular_file(&evidence_path) {
-        match read_evidence_document(&root) {
-            Ok(document) => Some(document),
-            Err(_) => {
-                return Ok(skeleton(
-                    "unverified",
-                    "vue compiler evidence document is missing, malformed, or unreadable",
-                ));
-            }
+    if !path_exists_as_regular_file(&evidence_path) {
+        return Ok(skeleton(
+            "unverified",
+            "Type Tune Vue compiler evidence is missing; run type-tune establish-vue-compiler-evidence",
+        ));
+    }
+    let stored = match read_evidence_document(&root) {
+        Ok(document) => document,
+        Err(_) => {
+            return Ok(skeleton(
+                "unverified",
+                "vue compiler evidence document is missing, malformed, or unreadable",
+            ));
         }
-    } else {
-        None
     };
     let pinned = root.join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE);
     let compiler = path_exists_as_regular_file(&pinned).then_some(pinned.as_path());
-    evaluate_evidence(&root, compiler, stored.as_ref())
+    evaluate_persisted_evidence(&root, compiler, &stored)
 }
 
 /// Returns the evidence fingerprint only when effective project semantics are independently verified.
@@ -255,6 +261,42 @@ pub fn evidence_limitation(
     }
 }
 
+fn reject_unusable_stored_evidence(stored: &VueCompilerEvidence) -> Option<VueCompilerEvidence> {
+    if stored.schema_version != EVIDENCE_SCHEMA_VERSION {
+        return Some(skeleton(
+            "unverified",
+            "vue compiler evidence schema version is unsupported or missing",
+        ));
+    }
+    if stored.integration != INTEGRATION_ID {
+        return Some(skeleton(
+            "unsupported",
+            "vue compiler evidence integration identity is not the supported Type Tune profile",
+        ));
+    }
+    if stored.delimiters[0] != PROFILE_DELIMITERS[0]
+        || stored.delimiters[1] != PROFILE_DELIMITERS[1]
+        || stored.custom_transforms
+        || stored.preprocessor != "none"
+        || stored.profile != PROFILE_ID
+        || stored.version != COMPILER_VERSION
+        || stored.artifact_sha256 != ARTIFACT_HASH
+    {
+        return Some(skeleton(
+            "unsupported",
+            "vue compiler evidence declares options outside the supported Type Tune profile",
+        ));
+    }
+    // Never honor a stored claim that effective project semantics are verified.
+    if stored.effective_project_semantics == "verified" {
+        return Some(skeleton(
+            "unverified",
+            "vue compiler evidence claims verified effective project semantics without a trusted build integration; Type Tune rejects that claim",
+        ));
+    }
+    None
+}
+
 fn canonicalize_root(project_root: &Path) -> Result<PathBuf> {
     fs::canonicalize(project_root).map_err(|error| {
         TypeTuneError::new(format!(
@@ -262,6 +304,18 @@ fn canonicalize_root(project_root: &Path) -> Result<PathBuf> {
             project_root.display()
         ))
     })
+}
+
+fn evaluate_new_evidence(root: &Path, compiler_artifact: &Path) -> Result<VueCompilerEvidence> {
+    evaluate_evidence(root, Some(compiler_artifact), None)
+}
+
+fn evaluate_persisted_evidence(
+    root: &Path,
+    compiler_artifact: Option<&Path>,
+    stored: &VueCompilerEvidence,
+) -> Result<VueCompilerEvidence> {
+    evaluate_evidence(root, compiler_artifact, Some(stored))
 }
 
 fn evaluate_evidence(
@@ -282,40 +336,10 @@ fn evaluate_evidence(
         ));
     }
     if let Some(stored) = stored {
-        if stored.schema_version != EVIDENCE_SCHEMA_VERSION {
-            return Ok(skeleton(
-                "unverified",
-                "vue compiler evidence schema version is unsupported or missing",
-            ));
-        }
-        if stored.integration != INTEGRATION_ID {
-            return Ok(skeleton(
-                "unsupported",
-                "vue compiler evidence integration identity is not the supported Type Tune profile",
-            ));
-        }
-        if stored.delimiters[0] != PROFILE_DELIMITERS[0]
-            || stored.delimiters[1] != PROFILE_DELIMITERS[1]
-            || stored.custom_transforms
-            || stored.preprocessor != "none"
-            || stored.profile != PROFILE_ID
-            || stored.version != COMPILER_VERSION
-            || stored.artifact_sha256 != ARTIFACT_HASH
-        {
-            return Ok(skeleton(
-                "unsupported",
-                "vue compiler evidence declares options outside the supported Type Tune profile",
-            ));
-        }
-        // Never honor a stored claim that effective project semantics are verified.
-        if stored.effective_project_semantics == "verified" {
-            return Ok(skeleton(
-                "unverified",
-                "vue compiler evidence claims verified effective project semantics without a trusted build integration; Type Tune rejects that claim",
-            ));
+        if let Some(rejected) = reject_unusable_stored_evidence(stored) {
+            return Ok(rejected);
         }
     } else if compiler_artifact.is_none() {
-        // Validate path with no Type Tune-authored evidence. Establish supplies a compiler.
         return Ok(skeleton(
             "unverified",
             "Type Tune Vue compiler evidence is missing; run type-tune establish-vue-compiler-evidence",
@@ -457,12 +481,8 @@ fn skeleton(status: &str, reason: &str) -> VueCompilerEvidence {
         preprocessor: "none".into(),
         integration: INTEGRATION_ID.into(),
         provenance: "type-tune vue compiler evidence evaluation".into(),
-        // Fail paths never claim verified effective project semantics.
-        effective_project_semantics: if status == "verified" {
-            "unverified".into()
-        } else {
-            status.into()
-        },
+        // Effective project build semantics are never independently established in this milestone.
+        effective_project_semantics: "unverified".into(),
         compiler_artifact_path: pinned_compiler_relative_path(),
         configuration_digest: String::new(),
         sfc_inventory: Vec::new(),
@@ -955,26 +975,78 @@ fn write_evidence_document(root: &Path, evidence: &VueCompilerEvidence) -> Resul
 mod tests {
     use super::*;
 
+    fn pinned_compiler() -> PathBuf {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("repository root");
+        let resolve = std::process::Command::new("node")
+            .current_dir(&repo)
+            .args([
+                "-p",
+                "require.resolve('@vue/compiler-dom/dist/compiler-dom.global.prod.js',{paths:[require.resolve('vue/compiler-sfc')]})",
+            ])
+            .output()
+            .expect("resolves pinned Vue compiler");
+        assert!(
+            resolve.status.success(),
+            "{}",
+            String::from_utf8_lossy(&resolve.stderr)
+        );
+        PathBuf::from(String::from_utf8(resolve.stdout).unwrap().trim())
+    }
+
+    fn write_vue_project(root: &Path) {
+        fs::write(root.join("Card.vue"), "<template><p v-pre>x</p></template>").unwrap();
+    }
+
+    fn snapshot_project(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                if metadata.is_dir() {
+                    walk(root, &path, files);
+                } else if metadata.is_file() {
+                    files.insert(relative, fs::read(&path).unwrap());
+                }
+            }
+        }
+        walk(root, root, &mut files);
+        files
+    }
+
+    fn assert_fail_closed(evidence: &VueCompilerEvidence, status: &str) {
+        assert_eq!(evidence.status, status, "{:?}", evidence.reasons);
+        assert_eq!(evidence.effective_project_semantics, "unverified");
+        assert!(verified_evidence_fingerprint(evidence).is_none());
+    }
+
     #[test]
     fn missing_evidence_and_forbidden_config_fail_closed() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(
-            root.path().join("src.vue"),
-            "<template><p v-pre>x</p></template>",
-        )
-        .unwrap();
+        write_vue_project(root.path());
         let missing = validate_vue_compiler_evidence(root.path()).unwrap();
-        assert_eq!(missing.status, "unverified");
-        assert_ne!(missing.effective_project_semantics, "verified");
+        assert_fail_closed(&missing, "unverified");
         assert!(missing.evidence_fingerprint.is_empty());
 
+        let artifact = pinned_compiler();
+        assert!(artifact.is_file(), "pinned Vue compiler is required");
+        establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
         fs::write(
             root.path().join("vite.config.ts"),
             "export default { plugins: [] }",
         )
         .unwrap();
         let unsupported = validate_vue_compiler_evidence(root.path()).unwrap();
-        assert_eq!(unsupported.status, "unsupported");
+        assert_fail_closed(&unsupported, "unsupported");
         assert!(
             unsupported
                 .reasons
@@ -984,14 +1056,110 @@ mod tests {
     }
 
     #[test]
+    fn missing_evidence_document_with_valid_compiler_stays_unverified() {
+        let artifact = pinned_compiler();
+        assert!(artifact.is_file(), "pinned Vue compiler is required");
+        let root = tempfile::tempdir().unwrap();
+        write_vue_project(root.path());
+        fs::create_dir_all(root.path().join(EVIDENCE_DIR)).unwrap();
+        fs::copy(
+            &artifact,
+            root.path().join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE),
+        )
+        .unwrap();
+        assert!(!root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE).exists());
+        let before = snapshot_project(root.path());
+        let result = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&result, "unverified");
+        assert!(
+            result
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("evidence is missing")),
+            "{:?}",
+            result.reasons
+        );
+        assert_eq!(snapshot_project(root.path()), before);
+        assert!(!root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE).exists());
+    }
+
+    #[test]
+    fn missing_evidence_document_and_missing_compiler_stay_unverified() {
+        let root = tempfile::tempdir().unwrap();
+        write_vue_project(root.path());
+        let before = snapshot_project(root.path());
+        let result = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&result, "unverified");
+        assert!(result.evidence_fingerprint.is_empty());
+        assert_eq!(snapshot_project(root.path()), before);
+        assert!(!root.path().join(EVIDENCE_DIR).exists());
+    }
+
+    #[test]
+    fn valid_persisted_evidence_revalidates_without_rewriting() {
+        let artifact = pinned_compiler();
+        assert!(artifact.is_file(), "pinned Vue compiler is required");
+        let root = tempfile::tempdir().unwrap();
+        write_vue_project(root.path());
+        let established = establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
+        assert_eq!(established.status, "verified", "{:?}", established.reasons);
+        assert_eq!(established.effective_project_semantics, "unverified");
+        let before = snapshot_project(root.path());
+        let first = validate_vue_compiler_evidence(root.path()).unwrap();
+        let second = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_eq!(first, established);
+        assert_eq!(second, first);
+        assert_eq!(first.status, "verified");
+        assert_eq!(first.effective_project_semantics, "unverified");
+        assert!(verified_evidence_fingerprint(&first).is_none());
+        assert_eq!(snapshot_project(root.path()), before);
+    }
+
+    #[test]
+    fn stale_or_modified_persisted_evidence_is_rejected() {
+        let artifact = pinned_compiler();
+        assert!(artifact.is_file(), "pinned Vue compiler is required");
+        let root = tempfile::tempdir().unwrap();
+        write_vue_project(root.path());
+        establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
+        fs::write(
+            root.path().join("Card.vue"),
+            "<template><p v-pre>changed</p></template>",
+        )
+        .unwrap();
+        let before = snapshot_project(root.path());
+        let stale = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&stale, "unverified");
+        assert!(
+            stale
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("stale or inconsistent")),
+            "{:?}",
+            stale.reasons
+        );
+        assert_eq!(snapshot_project(root.path()), before);
+
+        write_vue_project(root.path());
+        establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
+        let evidence_path = root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE);
+        let original = fs::read_to_string(&evidence_path).unwrap();
+        fs::write(
+            &evidence_path,
+            original.replace("\"verified\"", "\"forged\""),
+        )
+        .unwrap();
+        let after_mutation = snapshot_project(root.path());
+        let modified = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&modified, "unverified");
+        assert_eq!(snapshot_project(root.path()), after_mutation);
+    }
+
+    #[test]
     fn forged_evidence_document_is_not_trusted() {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join(EVIDENCE_DIR)).unwrap();
-        fs::write(
-            root.path().join("Card.vue"),
-            "<template><p v-pre>x</p></template>",
-        )
-        .unwrap();
+        write_vue_project(root.path());
         fs::write(
             root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE),
             r#"{"schemaVersion":1,"status":"verified","compiler":"@vue/compiler-dom/dist/compiler-dom.global.prod.js","version":"3.5.45","artifactSha256":"658d5b54498be5e13b6c4b59231834afe6458a52c7b64797bcaa60a85e00e4e6","profile":"vue-dom-3.5.45-function-typescript-v1","delimiters":["{{","}}"],"expressionPlugins":["typescript"],"mode":"function","customTransforms":false,"preprocessor":"none","integration":"type-tune-vue-verified-profile-v1","provenance":"forged","effectiveProjectSemantics":"verified","compilerArtifactPath":".type-tune/compiler-dom.global.prod.js","configurationDigest":"0","sfcInventory":[],"evidenceFingerprint":"0","reasons":["forged"]}"#,
@@ -999,8 +1167,91 @@ mod tests {
         .unwrap();
         let result = validate_vue_compiler_evidence(root.path()).unwrap();
         assert_ne!(result.status, "verified");
-        assert_ne!(result.effective_project_semantics, "verified");
+        assert_eq!(result.effective_project_semantics, "unverified");
         assert!(verified_evidence_fingerprint(&result).is_none());
+    }
+
+    #[test]
+    fn early_return_paths_keep_effective_semantics_unverified() {
+        for status in ["verified", "unsupported", "unverified"] {
+            let evidence = skeleton(status, "early return");
+            assert_eq!(evidence.status, status);
+            assert_eq!(evidence.effective_project_semantics, "unverified");
+            assert!(verified_evidence_fingerprint(&evidence).is_none());
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        write_vue_project(root.path());
+        let artifact = pinned_compiler();
+        assert!(artifact.is_file(), "pinned Vue compiler is required");
+        let unsupported_compiler = root.path().join("not-the-compiler.js");
+        fs::write(&unsupported_compiler, "module.exports = {};").unwrap();
+        let rejected = establish_vue_compiler_evidence(root.path(), &unsupported_compiler).unwrap();
+        assert_ne!(rejected.status, "verified");
+        assert_eq!(rejected.effective_project_semantics, "unverified");
+        assert!(verified_evidence_fingerprint(&rejected).is_none());
+
+        fs::write(root.path().join("vite.config.ts"), "export default {}\n").unwrap();
+        let establish_unsupported =
+            establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
+        assert_fail_closed(&establish_unsupported, "unsupported");
+
+        fs::remove_file(root.path().join("vite.config.ts")).unwrap();
+        fs::remove_file(root.path().join("Card.vue")).unwrap();
+        let empty_inventory = establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
+        assert_fail_closed(&empty_inventory, "unverified");
+        write_vue_project(root.path());
+
+        fs::create_dir_all(root.path().join(EVIDENCE_DIR)).unwrap();
+        fs::write(
+            root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE),
+            "{not-json",
+        )
+        .unwrap();
+        let malformed = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&malformed, "unverified");
+
+        fs::remove_file(root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE)).unwrap();
+        let established = establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
+        assert_eq!(established.status, "verified", "{:?}", established.reasons);
+        assert_eq!(established.effective_project_semantics, "unverified");
+
+        fs::remove_file(root.path().join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE)).unwrap();
+        let missing_compiler = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&missing_compiler, "unverified");
+
+        establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
+        fs::write(
+            root.path().join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE),
+            "mutated-compiler-bytes",
+        )
+        .unwrap();
+        let mutated_compiler = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&mutated_compiler, "unsupported");
+
+        establish_vue_compiler_evidence(root.path(), &artifact).unwrap();
+        let mut stored: VueCompilerEvidence = serde_json::from_str(
+            &fs::read_to_string(root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE)).unwrap(),
+        )
+        .unwrap();
+        stored.schema_version = 99;
+        fs::write(
+            root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE),
+            serde_json::to_string(&stored).unwrap(),
+        )
+        .unwrap();
+        let bad_schema = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&bad_schema, "unverified");
+
+        stored.schema_version = EVIDENCE_SCHEMA_VERSION;
+        stored.integration = "not-the-supported-profile".into();
+        fs::write(
+            root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE),
+            serde_json::to_string(&stored).unwrap(),
+        )
+        .unwrap();
+        let bad_integration = validate_vue_compiler_evidence(root.path()).unwrap();
+        assert_fail_closed(&bad_integration, "unsupported");
     }
 
     #[test]
@@ -1043,11 +1294,7 @@ mod tests {
         )
         .unwrap();
         symlink(outside.path(), root.path().join(EVIDENCE_DIR)).unwrap();
-        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../node_modules/@vue/compiler-dom/dist/compiler-dom.global.prod.js");
-        if !artifact.is_file() {
-            return;
-        }
+        let artifact = pinned_compiler();
         let error = establish_vue_compiler_evidence(root.path(), &artifact).unwrap_err();
         assert!(error.to_string().contains("symlink"), "{}", error);
         assert!(!outside.path().join(PINNED_COMPILER_FILE).exists());
@@ -1073,11 +1320,7 @@ mod tests {
             root.path().join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE),
         )
         .unwrap();
-        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../node_modules/@vue/compiler-dom/dist/compiler-dom.global.prod.js");
-        if !artifact.is_file() {
-            return;
-        }
+        let artifact = pinned_compiler();
         let error = establish_vue_compiler_evidence(root.path(), &artifact).unwrap_err();
         assert!(error.to_string().contains("symlink"), "{}", error);
         assert_eq!(
@@ -1105,11 +1348,7 @@ mod tests {
             root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE),
         )
         .unwrap();
-        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../node_modules/@vue/compiler-dom/dist/compiler-dom.global.prod.js");
-        if !artifact.is_file() {
-            return;
-        }
+        let artifact = pinned_compiler();
         // Pin may succeed; JSON install must refuse the symlink without clobbering the escape target.
         let result = establish_vue_compiler_evidence(root.path(), &artifact);
         assert!(result.is_err(), "{result:?}");
@@ -1129,11 +1368,7 @@ mod tests {
         )
         .unwrap();
         fs::write(root.path().join(EVIDENCE_DIR), "not-a-directory").unwrap();
-        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../node_modules/@vue/compiler-dom/dist/compiler-dom.global.prod.js");
-        if !artifact.is_file() {
-            return;
-        }
+        let artifact = pinned_compiler();
         let error = establish_vue_compiler_evidence(root.path(), &artifact).unwrap_err();
         assert!(error.to_string().contains("regular file"), "{}", error);
     }

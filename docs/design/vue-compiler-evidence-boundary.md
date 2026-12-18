@@ -49,17 +49,27 @@ authorize scan, plan, or apply.
 5. Writes `.type-tune/vue-compiler-evidence.json` when the analysis profile is `verified`.
 6. Sets `effectiveProjectSemantics: "unverified"` and records the missing trust anchor in `reasons`.
 
-Scan revalidates that document on every Vue project. Validation ignores any status claim in the
-file, rejects forged `effectiveProjectSemantics: "verified"`, recomputes the SFC inventory and
-configuration digest, and checks the pinned artifact digest. A digest is an integrity check, not
+Scan revalidates that document on every Vue project. Validation requires previously established and
+persisted evidence. It does not establish new evidence, does not treat a pinned compiler artifact as
+sufficient by itself, and does not create or rewrite evidence documents. Missing persisted evidence
+is `unverified` even when a valid pinned compiler copy exists. Validation ignores any status claim
+in the file, rejects forged `effectiveProjectSemantics: "verified"`, recomputes the SFC inventory
+and configuration digest, and checks the pinned artifact digest. A digest is an integrity check, not
 authorization of the project's build entry.
+
+### Establishment versus validation
+
+- **Establishment** (`establish-vue-compiler-evidence`) may probe the supplied compiler artifact,
+  pin a copy under `.type-tune/`, and write the evidence document.
+- **Validation** (`validate_vue_compiler_evidence`, used by scan and apply) reads the persisted
+  document and recomputes current inputs. It never runs as an implicit establish step.
 
 ## Outcomes
 
 | Field | Values | Meaning |
 | --- | --- | --- |
 | `status` | `verified` / `unsupported` / `unverified` | Analysis profile outcome |
-| `effectiveProjectSemantics` | `unverified` (this milestone) | Effective build semantics; never inferred from profile verification alone |
+| `effectiveProjectSemantics` | always `unverified` (this milestone) | Effective build semantics; never inferred from artifact, profile, or fail-closed `status` values |
 
 Missing, unsupported, stale, forged, or incomplete evidence on a project that contains Vue SFCs
 produces an `unresolvedVueSfc` limitation. TypeScript-only projects never require Vue evidence or
