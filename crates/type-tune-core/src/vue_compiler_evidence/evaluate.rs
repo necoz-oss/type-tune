@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use super::{
-    CONTROLLED_COMPILER_INTEGRATION_ID, CONTROLLED_INTEGRATION_ASSUMPTION, EVIDENCE_SCHEMA_VERSION,
-    INTEGRATION_ID, MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR, VueCompilerEvidence,
-    VueCompilerInvocation,
+    CONTROLLED_COMPILER_INTEGRATION_ID, CONTROLLED_INVOCATION_NOT_BUILD_CONSUMPTION,
+    EVIDENCE_SCHEMA_VERSION, INTEGRATION_ID, MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR,
+    VueCompilerEvidence, VueCompilerInvocation,
     compiler::{artifact_digest, driver_digest, embedded_driver_digest},
     integration::{compile_controlled_templates, pinned_driver_matches},
     inventory::{configuration_input_digest, find_forbidden_configuration, inventory_vue_sfcs},
@@ -81,16 +81,23 @@ fn reject_unusable_stored_evidence(stored: &VueCompilerEvidence) -> Option<VueCo
             "vue compiler evidence declares options outside the supported Type Tune profile",
         ));
     }
-    // Profile-only documents cannot authorize effective semantics. A stored "verified" claim is
-    // accepted only as a hint for the controlled integration; validation still recomputes it.
-    if stored.integration == INTEGRATION_ID && stored.effective_project_semantics == "verified" {
+    // Stored documents cannot authorize a stronger claim than independently recomputed evidence.
+    if stored.effective_project_semantics == "verified" {
         return Some(skeleton(
             "unverified",
-            "vue compiler evidence claims verified effective project semantics without a trusted build integration; Type Tune rejects that claim",
+            "vue compiler evidence claims verified effective project semantics; Type Tune has not established that the project's build consumes controlled compiler output",
+        ));
+    }
+    if stored.integration == INTEGRATION_ID && stored.controlled_compiler_invocation == "verified" {
+        return Some(skeleton(
+            "unverified",
+            "vue compiler evidence claims a verified controlled compiler invocation on an analysis-profile document",
         ));
     }
     if stored.integration == CONTROLLED_COMPILER_INTEGRATION_ID
-        && (stored.compiler_invocation.is_none() || stored.compile_receipts.is_empty())
+        && (stored.controlled_compiler_invocation != "verified"
+            || stored.compiler_invocation.is_none()
+            || stored.compile_receipts.is_empty())
     {
         return Some(skeleton(
             "unverified",
@@ -239,6 +246,7 @@ fn evaluate_evidence(
     } else {
         base.provenance = "type-tune establish-vue-compiler-evidence; pinned artifact probe; rejected executable vite/vue/nuxt configuration; analysis profile only — effective project build semantics not observed".into();
         base.effective_project_semantics = "unverified".into();
+        base.controlled_compiler_invocation = "unverified".into();
         base.reasons = vec![format!(
             "analysis profile verified for the pinned compiler and SFC inventory, but effective project build semantics remain unverified: {MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR}"
         )];
@@ -253,6 +261,7 @@ fn evaluate_evidence(
             || stored.compiler_artifact_path != base.compiler_artifact_path
             || stored.status != base.status
             || stored.effective_project_semantics != base.effective_project_semantics
+            || stored.controlled_compiler_invocation != base.controlled_compiler_invocation
             || stored.integration != base.integration
             || stored.compiler_driver_sha256 != base.compiler_driver_sha256
             || stored.compile_receipts != base.compile_receipts
@@ -306,12 +315,13 @@ fn apply_controlled_integration(
             base.compiler_invocation = Some(compilation.invocation);
             base.compile_receipts = compilation.receipts;
             base.provenance = format!(
-                "type-tune establish-vue-compiler-integration; pinned artifact; Type Tune-owned compiler driver; recorded compiler invocation; {CONTROLLED_INTEGRATION_ASSUMPTION}"
+                "type-tune establish-vue-compiler-integration; pinned artifact; Type Tune-owned compiler driver; recorded compiler invocation; {CONTROLLED_INVOCATION_NOT_BUILD_CONSUMPTION}"
             );
-            base.effective_project_semantics = "verified".into();
-            base.reasons = vec![
-                "effective project compiler semantics verified for the Type Tune-controlled compiler integration; template dependency completeness is a separate claim".into(),
-            ];
+            base.controlled_compiler_invocation = "verified".into();
+            base.effective_project_semantics = "unverified".into();
+            base.reasons = vec![format!(
+                "controlled compiler invocation verified for inventoried SFC templates, but effective project build semantics remain unverified: {MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR}"
+            )];
             Ok(None)
         }
         Err((status, reason)) => Ok(Some(skeleton(&status, &reason))),
@@ -333,8 +343,9 @@ pub(super) fn skeleton(status: &str, reason: &str) -> VueCompilerEvidence {
         preprocessor: "none".into(),
         integration: INTEGRATION_ID.into(),
         provenance: "type-tune vue compiler evidence evaluation".into(),
-        // Fail-closed results never claim verified effective semantics.
+        // Fail-closed results never claim verified effective semantics or a verified invocation.
         effective_project_semantics: "unverified".into(),
+        controlled_compiler_invocation: "unverified".into(),
         compiler_artifact_path: pinned_compiler_relative_path(),
         configuration_digest: String::new(),
         sfc_inventory: Vec::new(),
@@ -371,7 +382,7 @@ fn evidence_fingerprint_payload(evidence: &VueCompilerEvidence) -> String {
         .map(invocation_payload)
         .unwrap_or_default();
     sha256(&format!(
-        "type-tune.vue-compiler-evidence.v{EVIDENCE_SCHEMA_VERSION}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{invocation}\n{inventory}{receipts}",
+        "type-tune.vue-compiler-evidence.v{EVIDENCE_SCHEMA_VERSION}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{invocation}\n{inventory}{receipts}",
         evidence.integration,
         evidence.compiler,
         evidence.version,
@@ -382,6 +393,7 @@ fn evidence_fingerprint_payload(evidence: &VueCompilerEvidence) -> String {
         evidence.preprocessor,
         evidence.configuration_digest,
         evidence.effective_project_semantics,
+        evidence.controlled_compiler_invocation,
         evidence.compiler_driver_sha256,
         evidence.compiler_driver_path,
     ))

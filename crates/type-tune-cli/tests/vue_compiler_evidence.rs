@@ -154,7 +154,8 @@ impl Fixture {
         assert!(result.status.success(), "{}", output_text(&result));
         let evidence: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(evidence["status"], "verified");
-        assert_eq!(evidence["effectiveProjectSemantics"], "verified");
+        assert_eq!(evidence["controlledCompilerInvocation"], "verified");
+        assert_eq!(evidence["effectiveProjectSemantics"], "unverified");
         assert_eq!(
             evidence["integration"],
             "type-tune-vue-controlled-compiler-v1"
@@ -546,7 +547,7 @@ fn establishment_rejects_symlinked_type_tune_directory() {
 }
 
 #[test]
-fn controlled_integration_verifies_effective_semantics_without_claiming_template_completeness() {
+fn controlled_integration_receipts_do_not_authorize_effective_semantics() {
     let fixture = Fixture::with_vue();
     let first = fixture.establish_integration();
     let second = fixture.establish_integration();
@@ -556,6 +557,8 @@ fn controlled_integration_verifies_effective_semantics_without_claiming_template
         first["compilerInvocation"]["delimiters"],
         serde_json::json!(["{{", "}}"])
     );
+    assert_eq!(first["controlledCompilerInvocation"], "verified");
+    assert_eq!(first["effectiveProjectSemantics"], "unverified");
 
     let scan = fixture.run(&[
         "scan",
@@ -571,14 +574,13 @@ fn controlled_integration_verifies_effective_semantics_without_claiming_template
     assert!(
         scan_json["analysisLimitations"]
             .as_array()
-            .map(|entries| entries
-                .iter()
-                .all(|entry| entry["reason"] != "unresolvedVueSfc"
-                    || !entry["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Effective Vue compiler semantics")))
-            .unwrap_or(true),
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"
+                && entry["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Effective Vue compiler semantics")),
         "{scan_json}"
     );
 
@@ -598,10 +600,16 @@ fn controlled_integration_verifies_effective_semantics_without_claiming_template
     assert!(plan.status.success(), "{}", output_text(&plan));
     let plan_json: serde_json::Value =
         serde_json::from_slice(&fs::read(fixture.root.join("plan.json")).unwrap()).unwrap();
-    assert_eq!(
-        plan_json["resolution"]["vueEvidenceFingerprint"],
-        first["evidenceFingerprint"]
+    assert!(
+        plan_json["resolution"]
+            .get("vueEvidenceFingerprint")
+            .is_none()
     );
+
+    let before = snapshot(&fixture.root);
+    let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    assert_eq!(snapshot(&fixture.root), before);
 
     fixture.write(
         "src/Hidden.vue",
@@ -649,10 +657,12 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
     assert!(plan.status.success(), "{}", output_text(&plan));
     let plan_json: serde_json::Value =
         serde_json::from_slice(&fs::read(fixture.root.join("plan.json")).unwrap()).unwrap();
-    assert_eq!(
-        plan_json["resolution"]["vueEvidenceFingerprint"],
-        evidence["evidenceFingerprint"]
+    assert!(
+        plan_json["resolution"]
+            .get("vueEvidenceFingerprint")
+            .is_none()
     );
+    let _ = evidence;
 
     fixture.write(
         "src/Card.vue",

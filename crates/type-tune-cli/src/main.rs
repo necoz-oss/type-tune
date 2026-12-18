@@ -109,7 +109,7 @@ fn establish_vue_compiler_integration() -> ExitCode {
     let args = std::env::args().skip(2).collect::<Vec<_>>();
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
         println!(
-            "Usage: type-tune establish-vue-compiler-integration --project <dir> --compiler <compiler-dom.global.prod.js>\nEstablishes the Type Tune-controlled Vue compiler integration. Effective project semantics are verified only when Type Tune compiles every inventoried SFC with recorded options."
+            "Usage: type-tune establish-vue-compiler-integration --project <dir> --compiler <compiler-dom.global.prod.js>\nRecords a Type Tune-controlled Vue compiler invocation. Effective project build semantics stay unverified because Type Tune does not observe the project's build consuming that output."
         );
         return ExitCode::SUCCESS;
     }
@@ -139,7 +139,7 @@ fn establish_vue_compiler_integration() -> ExitCode {
         "{}",
         serde_json::to_string(&evidence).expect("serializes vue compiler evidence")
     );
-    if evidence.status == "verified" && evidence.effective_project_semantics == "verified" {
+    if evidence.status == "verified" && evidence.controlled_compiler_invocation == "verified" {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

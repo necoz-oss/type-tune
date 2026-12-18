@@ -13,6 +13,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
     VueCompileReceipt, VueCompilerInvocation, VueSfcDigest,
@@ -82,8 +83,15 @@ pub(super) fn compile_controlled_templates(
     root: &Path,
     compiler_artifact: &Path,
 ) -> std::result::Result<ControlledCompilation, (String, String)> {
-    if let Ok(Some(unsupported)) = find_unsupported_integration_input(root) {
-        return Err(("unsupported".into(), unsupported));
+    match find_unsupported_integration_input(root) {
+        Ok(None) => {}
+        Ok(Some(unsupported)) => return Err(("unsupported".into(), unsupported)),
+        Err(error) => {
+            return Err((
+                "unverified".into(),
+                format!("controlled Vue compiler inspection failed: {error}"),
+            ));
+        }
     }
     if !path_exists_as_regular_file(compiler_artifact) {
         return Err((
@@ -169,10 +177,25 @@ fn extract_templates(
                 ),
             ));
         }
-        let source = fs::read_to_string(&path).map_err(|error| {
+        let bytes = fs::read(&path).map_err(|error| {
             (
                 "unverified".into(),
                 format!("could not read Vue SFC {}: {error}", entry.path),
+            )
+        })?;
+        if format!("{:x}", Sha256::digest(&bytes)) != entry.sha256 {
+            return Err((
+                "unverified".into(),
+                format!(
+                    "Vue SFC {} changed after inventory; compilation receipts must bind to the inventoried snapshot",
+                    entry.path
+                ),
+            ));
+        }
+        let source = String::from_utf8(bytes).map_err(|_| {
+            (
+                "unverified".into(),
+                format!("Vue SFC {} is not valid UTF-8", entry.path),
             )
         })?;
         match extract_controlled_compiler_sfc(&entry.path, &source) {

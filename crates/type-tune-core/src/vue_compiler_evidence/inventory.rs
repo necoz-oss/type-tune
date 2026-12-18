@@ -44,10 +44,33 @@ pub(super) fn find_forbidden_configuration(root: &Path) -> Result<Option<String>
     }))
 }
 
-fn collect_forbidden_names(root: &Path, directory: &Path, names: &mut Vec<String>) -> Result<()> {
-    for entry in fs::read_dir(directory).map_err(|error| {
+fn inspect_dir(directory: &Path) -> Result<fs::ReadDir> {
+    #[cfg(test)]
+    if inject::walk_failure() {
+        return Err(TypeTuneError::new(format!(
+            "Could not read {}: injected directory inspection failure",
+            directory.display()
+        )));
+    }
+    fs::read_dir(directory).map_err(|error| {
         TypeTuneError::new(format!("Could not read {}: {error}", directory.display()))
-    })? {
+    })
+}
+
+fn read_inspected_text(root: &Path, path: &Path) -> Result<String> {
+    let relative = project_relative(root, path)?;
+    #[cfg(test)]
+    if let Some(reason) = inject::read_failure(&relative) {
+        return Err(TypeTuneError::new(reason));
+    }
+    let bytes = fs::read(path)
+        .map_err(|error| TypeTuneError::new(format!("Could not read {relative}: {error}")))?;
+    String::from_utf8(bytes)
+        .map_err(|_| TypeTuneError::new(format!("{relative} is not valid UTF-8")))
+}
+
+fn collect_forbidden_names(root: &Path, directory: &Path, names: &mut Vec<String>) -> Result<()> {
+    for entry in inspect_dir(directory)? {
         let entry = entry.map_err(|error| {
             TypeTuneError::new(format!("Could not read directory entry: {error}"))
         })?;
@@ -66,7 +89,7 @@ fn collect_forbidden_names(root: &Path, directory: &Path, names: &mut Vec<String
             continue;
         }
         if is_forbidden_config_name(&name) {
-            let relative = project_relative(root, &path).unwrap_or(name);
+            let relative = project_relative(root, &path)?;
             names.push(format!("present:{relative}"));
         }
         if metadata.is_dir() {
@@ -96,7 +119,10 @@ const COMPILER_REFERENCE_NEEDLES: [&str; 6] = [
     "@vue/compiler-vue2",
 ];
 
-/// Reject project inputs that imply an unobserved compiler path for the controlled integration.
+/// Conservative rejection heuristic for known alternative compiler paths.
+///
+/// A match is sufficient to reject the controlled integration. Absence of a match is **not**
+/// evidence that the project's build uses Type Tune's compiler invocation.
 pub(super) fn find_unsupported_integration_input(root: &Path) -> Result<Option<String>> {
     if let Some(package) = find_unsupported_package_json(root, root)? {
         return Ok(Some(package));
@@ -108,9 +134,7 @@ fn find_unsupported_package_json(root: &Path, directory: &Path) -> Result<Option
     if let Some(package) = unsupported_package_json(root, &directory.join("package.json"))? {
         return Ok(Some(package));
     }
-    for entry in fs::read_dir(directory).map_err(|error| {
-        TypeTuneError::new(format!("Could not read {}: {error}", directory.display()))
-    })? {
+    for entry in inspect_dir(directory)? {
         let entry = entry.map_err(|error| {
             TypeTuneError::new(format!("Could not read directory entry: {error}"))
         })?;
@@ -149,17 +173,20 @@ fn unsupported_package_json(root: &Path, path: &Path) -> Result<Option<String>> 
             "package.json is not a regular file; Type Tune does not follow it".into(),
         ));
     }
-    let text = fs::read_to_string(path).map_err(|error| {
-        TypeTuneError::new(format!("Could not read {}: {error}", path.display()))
-    })?;
+    let relative = project_relative(root, path)?;
+    let text = read_inspected_text(root, path)?;
     let parsed: serde_json::Value = match serde_json::from_str(&text) {
         Ok(value) => value,
-        Err(_) => {
-            return Ok(Some(
-                "package.json is malformed; the controlled Vue compiler integration cannot bind project inputs"
-                    .into(),
-            ));
+        Err(error) => {
+            return Ok(Some(format!(
+                "{relative} is malformed JSON ({error}); the controlled Vue compiler integration cannot bind project inputs"
+            )));
         }
+    };
+    let Some(object) = parsed.as_object() else {
+        return Ok(Some(format!(
+            "{relative} is not a JSON object; the controlled Vue compiler integration cannot bind project inputs"
+        )));
     };
     for field in [
         "dependencies",
@@ -167,13 +194,16 @@ fn unsupported_package_json(root: &Path, path: &Path) -> Result<Option<String>> 
         "optionalDependencies",
         "peerDependencies",
     ] {
-        let Some(map) = parsed.get(field).and_then(|value| value.as_object()) else {
+        let Some(value) = object.get(field) else {
             continue;
+        };
+        let Some(map) = value.as_object() else {
+            return Ok(Some(format!(
+                "{relative} {field} is not an object; the controlled Vue compiler integration cannot bind project inputs"
+            )));
         };
         for name in UNSUPPORTED_PACKAGE_NAMES {
             if map.contains_key(name) {
-                let relative =
-                    project_relative(root, path).unwrap_or_else(|_| "package.json".into());
                 return Ok(Some(format!(
                     "{relative} {field} includes {name}, which implies an unsupported Vue build integration"
                 )));
@@ -184,9 +214,7 @@ fn unsupported_package_json(root: &Path, path: &Path) -> Result<Option<String>> 
 }
 
 fn find_compiler_reference(root: &Path, directory: &Path) -> Result<Option<String>> {
-    for entry in fs::read_dir(directory).map_err(|error| {
-        TypeTuneError::new(format!("Could not read {}: {error}", directory.display()))
-    })? {
+    for entry in inspect_dir(directory)? {
         let entry = entry.map_err(|error| {
             TypeTuneError::new(format!("Could not read directory entry: {error}"))
         })?;
@@ -218,7 +246,7 @@ fn find_compiler_reference(root: &Path, directory: &Path) -> Result<Option<Strin
         if !is_scanned_source(&relative) {
             continue;
         }
-        let text = fs::read_to_string(&path).unwrap_or_default();
+        let text = read_inspected_text(root, &path)?;
         for needle in COMPILER_REFERENCE_NEEDLES {
             if text.contains(needle) {
                 return Ok(Some(format!(
@@ -250,12 +278,7 @@ fn collect_vue_sfcs(
     directory: &Path,
     inventory: &mut BTreeMap<String, VueSfcDigest>,
 ) -> std::result::Result<(), String> {
-    let entries = fs::read_dir(directory).map_err(|error| {
-        format!(
-            "could not read directory {} while inventorying Vue SFCs: {error}",
-            directory.display()
-        )
-    })?;
+    let entries = inspect_dir(directory).map_err(|error| error.to_string())?;
     for entry in entries {
         let entry = entry.map_err(|error| format!("could not read directory entry: {error}"))?;
         let path = entry.path();
@@ -298,6 +321,12 @@ fn collect_vue_sfcs(
 }
 
 fn hash_file_limited(path: &Path) -> Result<String> {
+    #[cfg(test)]
+    if let Some(name) = path.file_name().and_then(|name| name.to_str())
+        && let Some(reason) = inject::read_failure(name)
+    {
+        return Err(TypeTuneError::new(reason));
+    }
     let file = File::open(path).map_err(|error| {
         TypeTuneError::new(format!("Could not read {}: {error}", path.display()))
     })?;
@@ -314,4 +343,50 @@ fn hash_file_limited(path: &Path) -> Result<String> {
         )));
     }
     Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+#[cfg(test)]
+pub(crate) mod inject {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static READ_FAILURE: RefCell<Option<String>> = const { RefCell::new(None) };
+        static WALK_FAILURE: RefCell<bool> = const { RefCell::new(false) };
+    }
+
+    pub(crate) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            READ_FAILURE.with(|slot| *slot.borrow_mut() = None);
+            WALK_FAILURE.with(|slot| *slot.borrow_mut() = false);
+        }
+    }
+
+    pub(crate) fn fail_reads_of(relative: &str) -> Guard {
+        READ_FAILURE.with(|slot| {
+            *slot.borrow_mut() = Some(format!(
+                "Could not read {relative}: injected inspection failure"
+            ));
+        });
+        Guard
+    }
+
+    pub(crate) fn fail_directory_walk() -> Guard {
+        WALK_FAILURE.with(|slot| *slot.borrow_mut() = true);
+        Guard
+    }
+
+    pub(super) fn read_failure(relative: &str) -> Option<String> {
+        READ_FAILURE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|reason| reason.contains(relative))
+                .cloned()
+        })
+    }
+
+    pub(super) fn walk_failure() -> bool {
+        WALK_FAILURE.with(|slot| *slot.borrow())
+    }
 }
