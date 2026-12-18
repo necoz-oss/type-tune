@@ -19,20 +19,7 @@ const MAX_SFC_BYTES: u64 = 2_000_000;
 
 pub(super) fn configuration_input_digest(root: &Path) -> Result<String> {
     let mut names = Vec::new();
-    for entry in fs::read_dir(root).map_err(|error| {
-        TypeTuneError::new(format!(
-            "Could not read project root {}: {error}",
-            root.display()
-        ))
-    })? {
-        let entry = entry.map_err(|error| {
-            TypeTuneError::new(format!("Could not read project root entry: {error}"))
-        })?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_forbidden_config_name(&name) {
-            names.push(format!("present:{name}"));
-        }
-    }
+    collect_forbidden_names(root, root, &mut names)?;
     // Record the supported absence set so adding a config file changes the digest.
     for prefix in FORBIDDEN_CONFIG_PREFIXES {
         names.push(format!("absent-prefix:{prefix}"));
@@ -46,21 +33,210 @@ pub(super) fn configuration_input_digest(root: &Path) -> Result<String> {
 }
 
 pub(super) fn find_forbidden_configuration(root: &Path) -> Result<Option<String>> {
-    for entry in fs::read_dir(root).map_err(|error| {
-        TypeTuneError::new(format!(
-            "Could not read project root {}: {error}",
-            root.display()
-        ))
+    let mut names = Vec::new();
+    collect_forbidden_names(root, root, &mut names)?;
+    names.sort();
+    Ok(names.into_iter().next().map(|entry| {
+        entry
+            .strip_prefix("present:")
+            .unwrap_or(entry.as_str())
+            .to_owned()
+    }))
+}
+
+fn collect_forbidden_names(root: &Path, directory: &Path, names: &mut Vec<String>) -> Result<()> {
+    for entry in fs::read_dir(directory).map_err(|error| {
+        TypeTuneError::new(format!("Could not read {}: {error}", directory.display()))
     })? {
         let entry = entry.map_err(|error| {
-            TypeTuneError::new(format!("Could not read project root entry: {error}"))
+            TypeTuneError::new(format!("Could not read directory entry: {error}"))
         })?;
+        let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "node_modules" || name == ".git" || name == EVIDENCE_DIR {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            TypeTuneError::new(format!("Could not stat {}: {error}", path.display()))
+        })?;
+        if metadata.file_type().is_symlink() {
+            if is_forbidden_config_name(&name) {
+                names.push(format!("present:{name}"));
+            }
+            continue;
+        }
         if is_forbidden_config_name(&name) {
-            return Ok(Some(name));
+            let relative = project_relative(root, &path).unwrap_or(name);
+            names.push(format!("present:{relative}"));
+        }
+        if metadata.is_dir() {
+            collect_forbidden_names(root, &path, names)?;
+        }
+    }
+    Ok(())
+}
+
+const UNSUPPORTED_PACKAGE_NAMES: [&str; 8] = [
+    "vite",
+    "@vitejs/plugin-vue",
+    "nuxt",
+    "@nuxt/kit",
+    "@vue/cli-service",
+    "vue-loader",
+    "@vue/compiler-sfc",
+    "vue-template-compiler",
+];
+
+const COMPILER_REFERENCE_NEEDLES: [&str; 6] = [
+    "@vue/compiler-dom",
+    "@vue/compiler-sfc",
+    "vue/compiler-sfc",
+    "vue-template-compiler",
+    "@vitejs/plugin-vue",
+    "@vue/compiler-vue2",
+];
+
+/// Reject project inputs that imply an unobserved compiler path for the controlled integration.
+pub(super) fn find_unsupported_integration_input(root: &Path) -> Result<Option<String>> {
+    if let Some(package) = find_unsupported_package_json(root, root)? {
+        return Ok(Some(package));
+    }
+    find_compiler_reference(root, root)
+}
+
+fn find_unsupported_package_json(root: &Path, directory: &Path) -> Result<Option<String>> {
+    if let Some(package) = unsupported_package_json(root, &directory.join("package.json"))? {
+        return Ok(Some(package));
+    }
+    for entry in fs::read_dir(directory).map_err(|error| {
+        TypeTuneError::new(format!("Could not read {}: {error}", directory.display()))
+    })? {
+        let entry = entry.map_err(|error| {
+            TypeTuneError::new(format!("Could not read directory entry: {error}"))
+        })?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "node_modules" || name == ".git" || name == EVIDENCE_DIR || name.starts_with('.')
+        {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            TypeTuneError::new(format!("Could not stat {}: {error}", path.display()))
+        })?;
+        if metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+            && let Some(found) = find_unsupported_package_json(root, &path)?
+        {
+            return Ok(Some(found));
         }
     }
     Ok(None)
+}
+
+fn unsupported_package_json(root: &Path, path: &Path) -> Result<Option<String>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(TypeTuneError::new(format!(
+                "Could not stat {}: {error}",
+                path.display()
+            )));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(Some(
+            "package.json is not a regular file; Type Tune does not follow it".into(),
+        ));
+    }
+    let text = fs::read_to_string(path).map_err(|error| {
+        TypeTuneError::new(format!("Could not read {}: {error}", path.display()))
+    })?;
+    let parsed: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(_) => {
+            return Ok(Some(
+                "package.json is malformed; the controlled Vue compiler integration cannot bind project inputs"
+                    .into(),
+            ));
+        }
+    };
+    for field in [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ] {
+        let Some(map) = parsed.get(field).and_then(|value| value.as_object()) else {
+            continue;
+        };
+        for name in UNSUPPORTED_PACKAGE_NAMES {
+            if map.contains_key(name) {
+                let relative =
+                    project_relative(root, path).unwrap_or_else(|_| "package.json".into());
+                return Ok(Some(format!(
+                    "{relative} {field} includes {name}, which implies an unsupported Vue build integration"
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn find_compiler_reference(root: &Path, directory: &Path) -> Result<Option<String>> {
+    for entry in fs::read_dir(directory).map_err(|error| {
+        TypeTuneError::new(format!("Could not read {}: {error}", directory.display()))
+    })? {
+        let entry = entry.map_err(|error| {
+            TypeTuneError::new(format!("Could not read directory entry: {error}"))
+        })?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "node_modules" || name == ".git" || name == EVIDENCE_DIR || name.starts_with('.')
+        {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            TypeTuneError::new(format!("Could not stat {}: {error}", path.display()))
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Ok(Some(format!(
+                "refusing symlink while checking Vue compiler references: {}",
+                path.display()
+            )));
+        }
+        if metadata.is_dir() {
+            if let Some(found) = find_compiler_reference(root, &path)? {
+                return Ok(Some(found));
+            }
+            continue;
+        }
+        if !metadata.is_file() {
+            continue;
+        }
+        let relative = project_relative(root, &path)?;
+        if !is_scanned_source(&relative) {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        for needle in COMPILER_REFERENCE_NEEDLES {
+            if text.contains(needle) {
+                return Ok(Some(format!(
+                    "{relative} references {needle}; the controlled Vue compiler integration does not observe project compiler calls"
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn is_scanned_source(path: &str) -> bool {
+    matches!(
+        Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str()),
+        Some("js" | "mjs" | "cjs" | "ts" | "tsx" | "vue" | "json")
+    )
 }
 
 pub(super) fn inventory_vue_sfcs(root: &Path) -> std::result::Result<Vec<VueSfcDigest>, String> {

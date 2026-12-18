@@ -141,6 +141,26 @@ impl Fixture {
         );
         evidence
     }
+
+    fn establish_integration(&self) -> serde_json::Value {
+        let compiler = self.compiler.to_string_lossy().into_owned();
+        let result = self.run(&[
+            "establish-vue-compiler-integration",
+            "--project",
+            ".",
+            "--compiler",
+            &compiler,
+        ]);
+        assert!(result.status.success(), "{}", output_text(&result));
+        let evidence: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(evidence["status"], "verified");
+        assert_eq!(evidence["effectiveProjectSemantics"], "verified");
+        assert_eq!(
+            evidence["integration"],
+            "type-tune-vue-controlled-compiler-v1"
+        );
+        evidence
+    }
 }
 
 fn output_text(output: &Output) -> String {
@@ -523,4 +543,182 @@ fn establishment_rejects_symlinked_type_tune_directory() {
     );
     assert!(!outside.path().join("compiler-dom.global.prod.js").exists());
     assert!(!outside.path().join("vue-compiler-evidence.json").exists());
+}
+
+#[test]
+fn controlled_integration_verifies_effective_semantics_without_claiming_template_completeness() {
+    let fixture = Fixture::with_vue();
+    let first = fixture.establish_integration();
+    let second = fixture.establish_integration();
+    assert_eq!(first["evidenceFingerprint"], second["evidenceFingerprint"]);
+    assert_eq!(first["compileReceipts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first["compilerInvocation"]["delimiters"],
+        serde_json::json!(["{{", "}}"])
+    );
+
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(
+        scan_json["analysisLimitations"]
+            .as_array()
+            .map(|entries| entries
+                .iter()
+                .all(|entry| entry["reason"] != "unresolvedVueSfc"
+                    || !entry["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Effective Vue compiler semantics")))
+            .unwrap_or(true),
+        "{scan_json}"
+    );
+
+    let plan = fixture.run(&[
+        "plan",
+        "--project",
+        "tsconfig.json",
+        "--out",
+        "plan.json",
+        "--markdown",
+        "plan.md",
+        "--min-referrers",
+        "2",
+        "--default-status",
+        "apply",
+    ]);
+    assert!(plan.status.success(), "{}", output_text(&plan));
+    let plan_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.root.join("plan.json")).unwrap()).unwrap();
+    assert_eq!(
+        plan_json["resolution"]["vueEvidenceFingerprint"],
+        first["evidenceFingerprint"]
+    );
+
+    fixture.write(
+        "src/Hidden.vue",
+        "<script setup lang=\"ts\">\nimport type { Person } from './model';\n</script>\n<template>\n  <p>{{ person.name }}</p>\n</template>\n",
+    );
+    fixture.establish_integration();
+    let dynamic = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(dynamic.status.success(), "{}", output_text(&dynamic));
+    let dynamic_json: serde_json::Value = serde_json::from_slice(&dynamic.stdout).unwrap();
+    assert!(
+        dynamic_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reason"] == "unresolvedVueSfc"),
+        "{dynamic_json}"
+    );
+}
+
+#[test]
+fn controlled_integration_rejects_stale_inputs_before_mutation() {
+    let fixture = Fixture::with_vue();
+    let evidence = fixture.establish_integration();
+    let plan = fixture.run(&[
+        "plan",
+        "--project",
+        "tsconfig.json",
+        "--out",
+        "plan.json",
+        "--markdown",
+        "plan.md",
+        "--min-referrers",
+        "2",
+        "--default-status",
+        "apply",
+    ]);
+    assert!(plan.status.success(), "{}", output_text(&plan));
+    let plan_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.root.join("plan.json")).unwrap()).unwrap();
+    assert_eq!(
+        plan_json["resolution"]["vueEvidenceFingerprint"],
+        evidence["evidenceFingerprint"]
+    );
+
+    fixture.write(
+        "src/Card.vue",
+        "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p v-pre>Changed</p></template>\n",
+    );
+    let before = snapshot(&fixture.root);
+    let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    assert_eq!(snapshot(&fixture.root), before);
+
+    fixture.establish_integration();
+    let plan = fixture.run(&[
+        "plan",
+        "--project",
+        "tsconfig.json",
+        "--out",
+        "plan.json",
+        "--markdown",
+        "plan.md",
+        "--min-referrers",
+        "2",
+        "--default-status",
+        "apply",
+    ]);
+    assert!(plan.status.success(), "{}", output_text(&plan));
+    fs::write(
+        fixture.root.join(".type-tune/compiler-dom.global.prod.js"),
+        "mutated-compiler-bytes",
+    )
+    .unwrap();
+    let before_compiler = snapshot(&fixture.root);
+    let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    assert_eq!(snapshot(&fixture.root), before_compiler);
+}
+
+#[test]
+fn validation_of_controlled_integration_is_read_only() {
+    let fixture = Fixture::with_vue();
+    fixture.establish_integration();
+    let before = snapshot(&fixture.root);
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    assert_eq!(snapshot(&fixture.root), before);
+}
+
+#[test]
+fn typescript_only_scan_does_not_require_vue_compiler_integration() {
+    let fixture = Fixture::typescript_only();
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    assert!(!fixture.root.join(".type-tune").exists());
 }

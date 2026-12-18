@@ -3,7 +3,7 @@
 /// Prints top-level command usage.
 pub(crate) fn print_help() {
     println!(
-        "type-tune {}\n\nUsage: type-tune <command>\n\nCommands:\n  scan    Find extractable TypeScript declarations\n  plan    Create a reviewable extraction plan\n  review  Interactively review plan markdown\n  apply   Apply an approved plan\n  extract Move one declaration directly\n  verify-vue-compiler  Verify the isolated Vue analysis compiler profile\n  establish-vue-compiler-evidence  Establish a Vue analysis profile (effective build semantics stay unverified)",
+        "type-tune {}\n\nUsage: type-tune <command>\n\nCommands:\n  scan    Find extractable TypeScript declarations\n  plan    Create a reviewable extraction plan\n  review  Interactively review plan markdown\n  apply   Apply an approved plan\n  extract Move one declaration directly\n  verify-vue-compiler  Verify the isolated Vue analysis compiler profile\n  establish-vue-compiler-evidence  Establish a Vue analysis profile (effective build semantics stay unverified)\n  establish-vue-compiler-integration  Establish the Type Tune-controlled Vue compiler integration",
         type_tune_core::version()
     );
 }

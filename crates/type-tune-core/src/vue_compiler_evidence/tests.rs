@@ -3,8 +3,9 @@
 use std::fs;
 
 use super::{
-    EVIDENCE_DIR, EVIDENCE_FILE, EVIDENCE_SCHEMA_VERSION, INTEGRATION_ID, PINNED_COMPILER_FILE,
-    VueCompilerEvidence, establish_vue_compiler_evidence, evaluate::skeleton,
+    CONTROLLED_COMPILER_INTEGRATION_ID, CONTROLLED_DRIVER_FILE, EVIDENCE_DIR, EVIDENCE_FILE,
+    EVIDENCE_SCHEMA_VERSION, INTEGRATION_ID, PINNED_COMPILER_FILE, VueCompilerEvidence,
+    establish_vue_compiler_evidence, establish_vue_compiler_integration, evaluate::skeleton,
     pinned_compiler_relative_path, test_support::*, validate_vue_compiler_evidence,
     verified_evidence_fingerprint,
 };
@@ -257,6 +258,11 @@ fn profile_verification_does_not_authorize_effective_semantics() {
             compiler_artifact_path: pinned_compiler_relative_path(),
             configuration_digest: "abc".into(),
             sfc_inventory: Vec::new(),
+            compiler_driver: String::new(),
+            compiler_driver_sha256: String::new(),
+            compiler_driver_path: String::new(),
+            compiler_invocation: None,
+            compile_receipts: Vec::new(),
             evidence_fingerprint: "fingerprint".into(),
             reasons: vec!["profile only".into()],
         })
@@ -353,4 +359,134 @@ fn rejects_evidence_directory_that_is_a_regular_file() {
     let artifact = pinned_compiler();
     let error = establish_vue_compiler_evidence(root.path(), &artifact).unwrap_err();
     assert!(error.to_string().contains("regular file"), "{}", error);
+}
+
+#[test]
+fn controlled_integration_verifies_effective_semantics_and_revalidates_read_only() {
+    let artifact = pinned_compiler();
+    assert!(artifact.is_file(), "pinned Vue compiler is required");
+    let root = tempfile::tempdir().unwrap();
+    write_vue_project(root.path());
+    let established = establish_vue_compiler_integration(root.path(), &artifact).unwrap();
+    assert_eq!(established.status, "verified", "{:?}", established.reasons);
+    assert_eq!(established.effective_project_semantics, "verified");
+    assert_eq!(established.integration, CONTROLLED_COMPILER_INTEGRATION_ID);
+    assert!(established.compiler_invocation.is_some());
+    assert_eq!(established.compile_receipts.len(), 1);
+    assert!(verified_evidence_fingerprint(&established).is_some());
+
+    let before = snapshot_project(root.path());
+    let first = validate_vue_compiler_evidence(root.path()).unwrap();
+    let second = validate_vue_compiler_evidence(root.path()).unwrap();
+    assert_eq!(first, established);
+    assert_eq!(second, first);
+    assert_eq!(snapshot_project(root.path()), before);
+}
+
+#[test]
+fn controlled_integration_rejects_unsupported_inputs_and_stale_artifacts() {
+    let artifact = pinned_compiler();
+    assert!(artifact.is_file(), "pinned Vue compiler is required");
+    let root = tempfile::tempdir().unwrap();
+    write_vue_project(root.path());
+    fs::write(
+        root.path().join("Card.vue"),
+        "<template lang=\"pug\">p hi</template>",
+    )
+    .unwrap();
+    let preprocessed = establish_vue_compiler_integration(root.path(), &artifact).unwrap();
+    assert_fail_closed(&preprocessed, "unsupported");
+
+    write_vue_project(root.path());
+    fs::write(
+        root.path().join("compile.ts"),
+        "import '@vue/compiler-dom';\n",
+    )
+    .unwrap();
+    let direct_compiler = establish_vue_compiler_integration(root.path(), &artifact).unwrap();
+    assert_fail_closed(&direct_compiler, "unsupported");
+    fs::remove_file(root.path().join("compile.ts")).unwrap();
+
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"devDependencies":{"vite":"6.4.6"}}"#,
+    )
+    .unwrap();
+    let vite_dependency = establish_vue_compiler_integration(root.path(), &artifact).unwrap();
+    assert_fail_closed(&vite_dependency, "unsupported");
+    fs::remove_file(root.path().join("package.json")).unwrap();
+
+    let established = establish_vue_compiler_integration(root.path(), &artifact).unwrap();
+    assert_eq!(established.effective_project_semantics, "verified");
+
+    fs::write(
+        root.path().join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE),
+        "mutated-compiler-bytes",
+    )
+    .unwrap();
+    let mutated_compiler = validate_vue_compiler_evidence(root.path()).unwrap();
+    assert_fail_closed(&mutated_compiler, "unsupported");
+
+    establish_vue_compiler_integration(root.path(), &artifact).unwrap();
+    fs::write(
+        root.path().join(EVIDENCE_DIR).join(CONTROLLED_DRIVER_FILE),
+        "console.log('forged driver')\n",
+    )
+    .unwrap();
+    let mutated_driver = validate_vue_compiler_evidence(root.path()).unwrap();
+    assert_fail_closed(&mutated_driver, "unverified");
+
+    establish_vue_compiler_integration(root.path(), &artifact).unwrap();
+    fs::write(
+        root.path().join("Card.vue"),
+        "<template><p v-pre>changed</p></template>",
+    )
+    .unwrap();
+    let stale = validate_vue_compiler_evidence(root.path()).unwrap();
+    assert_fail_closed(&stale, "unverified");
+}
+
+#[test]
+fn forged_controlled_integration_claim_is_rejected() {
+    let artifact = pinned_compiler();
+    let root = tempfile::tempdir().unwrap();
+    write_vue_project(root.path());
+    fs::create_dir_all(root.path().join(EVIDENCE_DIR)).unwrap();
+    fs::copy(
+        &artifact,
+        root.path().join(EVIDENCE_DIR).join(PINNED_COMPILER_FILE),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(EVIDENCE_DIR).join(EVIDENCE_FILE),
+        r#"{"schemaVersion":2,"status":"verified","compiler":"@vue/compiler-dom/dist/compiler-dom.global.prod.js","version":"3.5.45","artifactSha256":"658d5b54498be5e13b6c4b59231834afe6458a52c7b64797bcaa60a85e00e4e6","profile":"vue-dom-3.5.45-function-typescript-v1","delimiters":["{{","}}"],"expressionPlugins":["typescript"],"mode":"function","customTransforms":false,"preprocessor":"none","integration":"type-tune-vue-controlled-compiler-v1","provenance":"forged","effectiveProjectSemantics":"verified","compilerArtifactPath":".type-tune/compiler-dom.global.prod.js","configurationDigest":"0","sfcInventory":[],"compilerDriver":"type-tune-vue-controlled-compiler-v1","compilerDriverSha256":"0","compilerDriverPath":".type-tune/vue-controlled-compiler.mjs","compilerInvocation":{"mode":"function","delimiters":["{{","}}"],"expressionPlugins":["typescript"],"customNodeTransforms":false,"customDirectiveTransforms":false,"preprocessor":"none"},"compileReceipts":[{"path":"Card.vue","templateSha256":"0","outputSha256":"0"}],"evidenceFingerprint":"0","reasons":["forged"]}"#,
+    )
+    .unwrap();
+    let result = validate_vue_compiler_evidence(root.path()).unwrap();
+    assert_ne!(result.effective_project_semantics, "verified");
+    assert!(verified_evidence_fingerprint(&result).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn integration_establishment_rejects_symlinked_driver_destination() {
+    use std::os::unix::fs::symlink;
+    let artifact = pinned_compiler();
+    let root = tempfile::tempdir().unwrap();
+    write_vue_project(root.path());
+    fs::create_dir_all(root.path().join(EVIDENCE_DIR)).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let escape_target = outside.path().join("escaped-driver.mjs");
+    fs::write(&escape_target, "not-the-driver").unwrap();
+    symlink(
+        &escape_target,
+        root.path().join(EVIDENCE_DIR).join(CONTROLLED_DRIVER_FILE),
+    )
+    .unwrap();
+    let error = establish_vue_compiler_integration(root.path(), &artifact).unwrap_err();
+    assert!(error.to_string().contains("symlink"), "{}", error);
+    assert_eq!(
+        fs::read_to_string(&escape_target).unwrap(),
+        "not-the-driver"
+    );
 }

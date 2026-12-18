@@ -49,10 +49,12 @@ compatibility reduction; [#49](https://github.com/necoz-oss/type-tune/issues/49)
 
 Issue #51 adds a Vue compiler evidence boundary. `establish-vue-compiler-evidence` can verify a
 pinned analysis profile (compiler artifact, default delimiters, no executable Vite/Vue CLI/Nuxt
-config) but does **not** prove effective project build semantics. Profile verification alone does
-not authorize template completeness; Vue SFCs stay `unresolvedVueSfc` until a trusted build
-integration can observe the real compiler entry. Ordinary Vite and Nuxt fixtures remain unsupported:
-their executable configuration cannot be inspected without running project-controlled code. See
+config) but does **not** prove effective project build semantics. Effective semantics are verified
+only for the Type Tune-controlled compiler integration (`establish-vue-compiler-integration`), which
+compiles inventoried SFC templates with recorded options. That integration is not general Vue, Nuxt,
+or Vite support. Ordinary Vite and Nuxt fixtures remain unsupported: their executable configuration
+cannot be inspected without running project-controlled code. Verified compiler semantics still do
+not prove template dependency completeness. See
 [Vue compiler evidence](../design/vue-compiler-evidence-boundary.md).
 
 For supported TypeScript-script components, a narrow inline CSS subset is accepted: simple tag,
