@@ -681,6 +681,160 @@ pub(crate) fn content_analysis_limitation(
     }
 }
 
+/// Template and preprocessing constraints required by the controlled Vue compiler integration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ControlledCompilerSfc {
+    /// Inline template text that the pinned compiler can compile without preprocessing.
+    Compilable { template: String },
+    /// The SFC cannot be compiled under the supported integration.
+    Unsupported { reason: String },
+}
+
+/// Extracts an inline, unpreprocessed template for the Type Tune-controlled Vue compiler.
+///
+/// Script and style blocks are ignored except that preprocessors and external sources are rejected.
+/// Custom blocks are unsupported because they can change SFC compilation.
+pub(crate) fn extract_controlled_compiler_sfc(path: &str, source: &str) -> ControlledCompilerSfc {
+    let bytes = source.as_bytes();
+    let mut index = if source.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut saw_template = false;
+    let mut template = String::new();
+    while index < bytes.len() {
+        index = skip_whitespace(bytes, index);
+        if index >= bytes.len() {
+            break;
+        }
+        if bytes[index] != b'<' {
+            return ControlledCompilerSfc::Unsupported {
+                reason: format!(
+                    "{path} has text outside a top-level block, so the component structure is ambiguous"
+                ),
+            };
+        }
+        if source[index..].starts_with("<!--") {
+            let Some(comment_end) = find_comment_end(source, index) else {
+                return ControlledCompilerSfc::Unsupported {
+                    reason: format!("{path} has an unclosed HTML comment"),
+                };
+            };
+            index = comment_end;
+            continue;
+        }
+        if source[index..].starts_with("<!") || source[index..].starts_with("<?") {
+            return ControlledCompilerSfc::Unsupported {
+                reason: format!("{path} has an unsupported top-level markup declaration"),
+            };
+        }
+        if source[index..].starts_with("</") {
+            return ControlledCompilerSfc::Unsupported {
+                reason: format!("{path} has an unexpected closing tag"),
+            };
+        }
+        let Some(tag) = parse_start_tag(source, index) else {
+            return ControlledCompilerSfc::Unsupported {
+                reason: format!("{path} has a top-level tag that could not be parsed"),
+            };
+        };
+        if let Some(reason) = unsupported_controlled_block(path, &tag) {
+            return ControlledCompilerSfc::Unsupported { reason };
+        }
+        if tag.self_closing {
+            if tag.name == "template" {
+                if saw_template {
+                    return ControlledCompilerSfc::Unsupported {
+                        reason: format!("{path} has more than one <template> block"),
+                    };
+                }
+                saw_template = true;
+            }
+            index = tag.open_end;
+            continue;
+        }
+        let close = if tag.name == "template" {
+            if saw_template {
+                return ControlledCompilerSfc::Unsupported {
+                    reason: format!("{path} has more than one <template> block"),
+                };
+            }
+            saw_template = true;
+            find_nested_end(source, tag.open_end, "template")
+        } else {
+            find_raw_end(source, tag.open_end, &tag.name)
+        };
+        let Some((content_end, after)) = close else {
+            return ControlledCompilerSfc::Unsupported {
+                reason: format!("{path} has an unclosed <{}> block", tag.name),
+            };
+        };
+        if tag.name == "template" {
+            template = source[tag.open_end..content_end].to_owned();
+        }
+        index = after;
+    }
+    ControlledCompilerSfc::Compilable { template }
+}
+
+fn unsupported_controlled_block(path: &str, tag: &StartTag) -> Option<String> {
+    if !matches!(tag.name.as_str(), "script" | "template" | "style") {
+        return Some(format!(
+            "{path} has a custom <{}> block that the controlled Vue compiler integration does not compile",
+            tag.name
+        ));
+    }
+    if tag.attributes.iter().any(|(name, _)| name == "src") {
+        return Some(format!(
+            "{path} has an external <{} src> block; the controlled Vue compiler integration compiles only inline SFC sources",
+            tag.name
+        ));
+    }
+    let langs = tag
+        .attributes
+        .iter()
+        .filter(|(name, _)| name == "lang")
+        .count();
+    if langs > 1 {
+        return Some(format!(
+            "{path} has conflicting lang attributes on one <{}> block",
+            tag.name
+        ));
+    }
+    let lang = tag
+        .attributes
+        .iter()
+        .find_map(|(name, value)| (name == "lang").then_some(value.as_deref()).flatten());
+    match tag.name.as_str() {
+        "template" => {
+            if tag.attributes.iter().any(|(name, _)| name != "lang") {
+                return Some(format!(
+                    "{path} has unsupported <template> attributes; only an optional lang=\"html\" is accepted"
+                ));
+            }
+            if !matches!(lang, None | Some("html")) {
+                return Some(format!(
+                    "{path} uses template preprocessing ({}); the controlled Vue compiler integration accepts only unpreprocessed HTML templates",
+                    lang.unwrap_or("unknown")
+                ));
+            }
+        }
+        "style" => {
+            if !matches!(lang, None | Some("css")) {
+                return Some(format!(
+                    "{path} uses style preprocessing ({}); SFC preprocessors are unsupported",
+                    lang.unwrap_or("unknown")
+                ));
+            }
+        }
+        "script" if !matches!(lang, None | Some("js" | "ts" | "tsx")) => {
+            return Some(format!(
+                "{path} uses script preprocessing ({}); SFC preprocessors are unsupported",
+                lang.unwrap_or("unknown")
+            ));
+        }
+        _ => {}
+    }
+    None
+}
+
 fn skip_whitespace(bytes: &[u8], mut index: usize) -> usize {
     while index < bytes.len() && bytes[index].is_ascii_whitespace() {
         index += 1;
@@ -883,8 +1037,34 @@ fn is_attribute_char(byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_analysis_source;
+    use super::{ControlledCompilerSfc, extract_controlled_compiler_sfc, parse_analysis_source};
     use crate::vue::SourceParse;
+
+    #[test]
+    fn controlled_compiler_extracts_inline_html_templates_and_rejects_preprocessors() {
+        assert_eq!(
+            extract_controlled_compiler_sfc(
+                "Card.vue",
+                "<script setup lang=\"ts\">const x = 1</script>\n<template><p v-pre>x</p></template>\n"
+            ),
+            ControlledCompilerSfc::Compilable {
+                template: "<p v-pre>x</p>".into()
+            }
+        );
+        match extract_controlled_compiler_sfc("Card.vue", "<template lang=\"pug\">p hi</template>")
+        {
+            ControlledCompilerSfc::Unsupported { reason } => {
+                assert!(reason.contains("preprocessing"), "{reason}");
+            }
+            other => panic!("expected unsupported preprocessor, got {other:?}"),
+        }
+        match extract_controlled_compiler_sfc("Card.vue", "<i18n>{}</i18n>") {
+            ControlledCompilerSfc::Unsupported { reason } => {
+                assert!(reason.contains("custom"), "{reason}");
+            }
+            other => panic!("expected unsupported custom block, got {other:?}"),
+        }
+    }
 
     #[test]
     fn static_css_whitelist_rejects_expressions_and_unknown_syntax() {

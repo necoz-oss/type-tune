@@ -34,7 +34,8 @@ project—without deciding on the developer's behalf that every shared type shou
   native HTML elements with quoted static `class`, `id`, `title`, `role`, or `aria-label` attributes.
   Template text must be ASCII digits and whitespace, unless the root element has `v-pre`, which
   makes restricted literal text inert under Vue's custom interpolation delimiters. Plain words without
-  `v-pre` remain unresolved because the project's template compiler delimiters are not known.
+  `v-pre` remain unresolved because template dependency completeness is not established by compiler
+  evidence alone.
   The classifier also accepts restricted HTML comments; directives, components, external templates,
   style or custom blocks, and ambiguous markup remain unresolved. Imports, JSDoc, expressions,
   other script options, and mixed-language scripts still block moves project-wide. Components without
