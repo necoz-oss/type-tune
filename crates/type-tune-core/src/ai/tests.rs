@@ -305,11 +305,8 @@ fn validates_mock_decisions_and_marks_missing_entries_for_review() {
     let plan = plan();
     let request =
         build_request(&plan, &BTreeMap::new(), "summary", None, None).expect("builds request");
-    let response_path = std::env::temp_dir().join(format!(
-        "type-tune-ai-review-{}-{}.json",
-        std::process::id(),
-        plan.entries[0].candidate.id
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let response_path = dir.path().join("response.json");
     std::fs::write(
         &response_path,
         format!(
@@ -347,11 +344,8 @@ fn reuses_cached_mock_decisions_without_reading_a_changed_response() {
     let plan = plan();
     let request =
         build_request(&plan, &BTreeMap::new(), "summary", None, None).expect("builds request");
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-ai-cache-{}-{}",
-        std::process::id(),
-        plan.entries[0].candidate.id
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     std::fs::create_dir_all(&root).expect("creates cache directory");
     let response_path = root.join("response.json");
     let cache_path = root.join("cache.json");
@@ -547,11 +541,8 @@ fn rejects_cached_decisions_with_an_invalid_status() {
     let plan = plan();
     let request =
         build_request(&plan, &BTreeMap::new(), "summary", None, None).expect("builds request");
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-ai-invalid-cache-{}-{}",
-        std::process::id(),
-        plan.entries[0].candidate.id
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     std::fs::create_dir_all(&root).expect("creates cache directory");
     let cache_path = root.join("cache.json");
     std::fs::write(
@@ -619,11 +610,8 @@ fn rejects_mock_decisions_for_unknown_candidates() {
     let plan = plan();
     let request =
         build_request(&plan, &BTreeMap::new(), "summary", None, None).expect("builds request");
-    let response_path = std::env::temp_dir().join(format!(
-        "type-tune-ai-unknown-{}-{}.json",
-        std::process::id(),
-        plan.entries[0].candidate.id
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let response_path = dir.path().join("response.json");
     std::fs::write(
         &response_path,
         r#"{"decisions":[{"candidateId":"unknown","status":"apply","confidence":0.8,"reason":"shared","concerns":[]}]}"#,
@@ -654,11 +642,8 @@ fn rejects_duplicate_mock_decisions() {
     let plan = plan();
     let request =
         build_request(&plan, &BTreeMap::new(), "summary", None, None).expect("builds request");
-    let response_path = std::env::temp_dir().join(format!(
-        "type-tune-ai-duplicate-{}-{}.json",
-        std::process::id(),
-        plan.entries[0].candidate.id
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let response_path = dir.path().join("response.json");
     let decision = format!(
         r#"{{"candidateId":"{}","status":"apply","confidence":0.8,"reason":"shared","concerns":[]}}"#,
         plan.entries[0].candidate.id
@@ -689,11 +674,8 @@ fn rejects_mock_decisions_with_out_of_range_confidence() {
     let plan = plan();
     let request =
         build_request(&plan, &BTreeMap::new(), "summary", None, None).expect("builds request");
-    let response_path = std::env::temp_dir().join(format!(
-        "type-tune-ai-confidence-{}-{}.json",
-        std::process::id(),
-        plan.entries[0].candidate.id
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let response_path = dir.path().join("response.json");
     std::fs::write(
         &response_path,
         format!(
@@ -723,11 +705,8 @@ fn rejects_mock_decisions_with_an_invalid_status() {
     let plan = plan();
     let request =
         build_request(&plan, &BTreeMap::new(), "summary", None, None).expect("builds request");
-    let response_path = std::env::temp_dir().join(format!(
-        "type-tune-ai-status-{}-{}.json",
-        std::process::id(),
-        plan.entries[0].candidate.id
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let response_path = dir.path().join("response.json");
     std::fs::write(
         &response_path,
         format!(

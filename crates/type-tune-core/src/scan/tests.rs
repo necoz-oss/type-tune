@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, fs};
 
 use super::{
     ScanFilterOptions, apply_placement_with_aliases, apply_referrer_count_exclusions,
@@ -403,13 +399,8 @@ fn wildcard_discovery_skips_hidden_paths_unless_explicitly_included() {
 
 #[test]
 fn scans_a_typescript_file_from_disk() {
-    let path = std::env::temp_dir().join(format!(
-        "type-tune-{}.ts",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let path = dir.path().join("fixture.ts");
     fs::write(&path, "export type Shared = {};").expect("writes fixture");
     let candidates = scan_file(&path, "src/shared.ts".into()).expect("scans");
     fs::remove_file(path).expect("removes fixture");
@@ -418,13 +409,8 @@ fn scans_a_typescript_file_from_disk() {
 
 #[test]
 fn excludes_compiler_out_dir_by_default() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-outdir-scan-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates source");
     fs::create_dir_all(root.join("dist/src")).expect("creates output");
     fs::write(
@@ -505,13 +491,8 @@ fn excludes_inherited_declaration_dir_unless_exclude_is_explicit() {
 
 #[test]
 fn includes_imported_files_omitted_by_exclude() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-exclude-import-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates source");
     fs::write(
         root.join("tsconfig.json"),
@@ -545,13 +526,8 @@ fn includes_imported_files_omitted_by_exclude() {
 
 #[test]
 fn includes_directories_without_glob_patterns() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-include-dir-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src/nested")).expect("creates source");
     fs::create_dir_all(root.join("scripts")).expect("creates scripts");
     fs::write(root.join("tsconfig.json"), r#"{"include":["src"]}"#).expect("writes config");
@@ -583,13 +559,8 @@ fn includes_directories_without_glob_patterns() {
 
 #[test]
 fn includes_imports_outside_an_explicit_include_file() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-include-import-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates source");
     fs::create_dir_all(root.join("scripts")).expect("creates scripts");
     fs::write(root.join("tsconfig.json"), r#"{"include":["src/app.ts"]}"#).expect("writes config");
@@ -621,13 +592,8 @@ fn includes_imports_outside_an_explicit_include_file() {
 
 #[test]
 fn respects_explicit_tsconfig_files() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-files-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates fixture");
     fs::write(
         root.join("tsconfig.json"),
@@ -644,13 +610,8 @@ fn respects_explicit_tsconfig_files() {
 
 #[test]
 fn treats_an_explicit_empty_files_list_as_no_roots() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-empty-files-scan-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates source");
     fs::write(root.join("tsconfig.json"), r#"{"files":[]}"#).expect("writes config");
     fs::write(
@@ -665,13 +626,8 @@ fn treats_an_explicit_empty_files_list_as_no_roots() {
 
 #[test]
 fn unions_explicit_files_with_include_patterns() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-files-include-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates source");
     fs::create_dir_all(root.join("lib")).expect("creates lib");
     fs::write(
@@ -707,13 +663,8 @@ fn unions_explicit_files_with_include_patterns() {
 
 #[test]
 fn includes_imports_outside_an_explicit_files_list() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-files-import-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates source");
     fs::write(root.join("tsconfig.json"), r#"{"files":["src/app.ts"]}"#).expect("writes config");
     fs::write(
@@ -744,13 +695,8 @@ fn includes_imports_outside_an_explicit_files_list() {
 
 #[test]
 fn expands_package_imports_from_newly_discovered_scopes() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-nested-package-import-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src/feature")).expect("creates source");
     fs::write(
         root.join("tsconfig.json"),
@@ -819,13 +765,8 @@ fn omits_namespace_merge_declarations_from_unsupported_explain_diagnostics() {
 
 #[test]
 fn reports_unsupported_dependencies_for_explain_candidates() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-unsupported-dependency-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates fixture");
     fs::write(root.join("tsconfig.json"), r#"{"include":["src/**/*.ts"]}"#).expect("writes config");
     fs::write(
@@ -857,13 +798,8 @@ fn reports_unsupported_dependencies_for_explain_candidates() {
 
 #[test]
 fn scans_parent_tsconfig_sources_from_a_nested_project() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-extends-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("packages/app/src")).expect("creates app");
     fs::create_dir_all(root.join("shared")).expect("creates shared");
     fs::write(
@@ -909,13 +845,8 @@ fn scans_parent_tsconfig_sources_from_a_nested_project() {
 
 #[test]
 fn skips_mts_and_cts_files_to_match_the_typescript_cli() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-module-kinds-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates fixture");
     fs::write(root.join("tsconfig.json"), "{}").expect("writes config");
     fs::write(root.join("src/schema.mts"), "export type Schema = {};").expect("writes ESM source");
@@ -1035,13 +966,8 @@ fn uses_javascript_specifiers_for_nodenext_package_imports() {
 #[test]
 #[cfg(unix)]
 fn rejects_selected_dangling_source_symlinks() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-scan-orphan-symlink-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src")).expect("creates fixture");
     fs::write(root.join("tsconfig.json"), "{}\n").expect("writes config");
     fs::write(
@@ -1468,13 +1394,8 @@ fn preserves_explicit_alias_without_base_url() {
 
 #[test]
 fn uses_tsconfig_path_aliases_for_project_referrers() {
-    let root = std::env::temp_dir().join(format!(
-        "type-tune-project-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("creates fixture");
+    let root = dir.path();
     fs::create_dir_all(root.join("src/feature")).expect("creates fixture");
     fs::write(
         root.join("tsconfig.json"),

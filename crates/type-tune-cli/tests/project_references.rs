@@ -5,19 +5,18 @@ use std::{
     process::{Command, Output},
 };
 
-struct Fixture(PathBuf);
+struct Fixture(tempfile::TempDir);
 impl Fixture {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-refs-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("src")).unwrap();
-        let f = Self(root);
+        let dir = tempfile::Builder::new()
+            .prefix("type-tune-refs-")
+            .tempdir()
+            .unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let f = Self(dir);
         f.write("tsconfig.json", r#"{"include":["src"]}"#);
         f.write("src/model.ts", "export interface User { name: string }\n");
         for name in ["first", "second"] {
@@ -26,14 +25,14 @@ impl Fixture {
         f
     }
     fn write(&self, path: &str, content: &str) {
-        fs::write(self.0.join(path), content).unwrap();
+        fs::write(self.path().join(path), content).unwrap();
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_type-tune"))
-            .current_dir(&self.0)
+            .current_dir(&self.path())
             .env(
                 "PATH",
-                std::env::join_paths(std::iter::once(self.0.join("bin")).chain(
+                std::env::join_paths(std::iter::once(self.path().join("bin")).chain(
                     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
                 ))
                 .unwrap(),
@@ -66,13 +65,8 @@ impl Fixture {
             }
         }
         let mut result = BTreeMap::new();
-        walk(&self.0, &self.0, &mut result);
+        walk(&self.path(), &self.path(), &mut result);
         result
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 fn rejected(out: Output, message: &str) {
@@ -99,9 +93,9 @@ fn rejects_references_across_commands_before_writes_or_compiler_execution() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::create_dir(f.0.join("bin")).unwrap();
+        fs::create_dir(f.path().join("bin")).unwrap();
         f.write("bin/tsc", "#!/bin/sh\ntouch compiler-invoked\nexit 0\n");
-        fs::set_permissions(f.0.join("bin/tsc"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(f.path().join("bin/tsc"), fs::Permissions::from_mode(0o755)).unwrap();
     }
     let scan = f.run(&["scan", "--format", "json", "--min-referrers", "1"]);
     assert!(scan.status.success());

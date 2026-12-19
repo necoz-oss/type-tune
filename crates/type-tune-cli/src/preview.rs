@@ -58,23 +58,14 @@ pub(crate) fn classify_dry_run_paths(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeMap,
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{collections::BTreeMap, fs};
 
     use super::classify_dry_run_paths;
 
     #[test]
     fn classifies_changed_created_and_deleted_paths() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-preview-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         fs::create_dir_all(root.join("src")).expect("creates fixture");
         fs::write(root.join("src/changed.ts"), "before\n").expect("writes changed file");
         fs::write(root.join("src/deleted.ts"), "before\n").expect("writes deleted file");
@@ -85,11 +76,10 @@ mod tests {
             ("src/unchanged.ts".into(), String::new()),
         ]);
 
-        let (changed, created, deleted) = classify_dry_run_paths(&root, &changes);
+        let (changed, created, deleted) = classify_dry_run_paths(root, &changes);
 
         assert_eq!(changed, ["src/changed.ts"]);
         assert_eq!(created, ["src/created.ts"]);
         assert_eq!(deleted, ["src/deleted.ts"]);
-        fs::remove_dir_all(root).expect("removes fixture");
     }
 }

@@ -12,11 +12,7 @@ pub(crate) use scan::run_scan;
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeMap,
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{collections::BTreeMap, fs};
 
     use crate::{project::read_rewrite_sources, scan::remove_unsupported_candidates};
 
@@ -28,13 +24,8 @@ mod tests {
         };
         use type_tune_core::destination::PlacementStyle;
 
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-types-file-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         fs::create_dir_all(root.join("src/feature")).unwrap();
         fs::write(root.join("tsconfig.json"), r#"{"include":["src/**/*.ts"]}"#).unwrap();
         fs::write(
@@ -129,18 +120,12 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn preserves_filter_diagnostic_precedence_over_unsupported_dependencies() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-explain-precedence-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         fs::create_dir_all(root.join("src")).expect("creates fixture");
         fs::write(root.join("tsconfig.json"), r#"{"include":["src/**/*.ts"]}"#)
             .expect("writes config");
@@ -160,7 +145,6 @@ mod tests {
                 false,
             )
             .expect("scans config");
-        fs::remove_dir_all(root).expect("removes fixture");
 
         let (eligible, _) = type_tune_core::scan::filter_candidates_with_diagnostics(
             candidates.clone(),
@@ -206,13 +190,8 @@ mod tests {
 
     #[test]
     fn reads_type_dependencies_needed_for_a_native_rewrite() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-rewrite-sources-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         fs::create_dir_all(root.join("src")).expect("creates fixture");
         fs::write(root.join("tsconfig.json"), "{}").expect("writes config");
         fs::write(root.join("src/external.d.ts"), "export type External = {};")
@@ -253,6 +232,5 @@ mod tests {
         let changes = type_tune_core::rewrite::plan_extraction_rewrite(&[candidate], &sources)
             .expect("plans rewrite");
         assert!(changes["src/types/src.ts"].starts_with("import type { External }"));
-        fs::remove_dir_all(root).expect("removes fixture");
     }
 }

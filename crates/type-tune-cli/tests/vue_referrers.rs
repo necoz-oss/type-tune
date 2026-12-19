@@ -1,29 +1,23 @@
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
-struct Fixture(PathBuf);
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct Fixture(tempfile::TempDir);
 
 impl Fixture {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-vue-referrers-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("src")).unwrap();
-        let fixture = Self(root);
+        let dir = tempfile::Builder::new()
+            .prefix("type-tune-vue-referrers-")
+            .tempdir()
+            .unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let fixture = Self(dir);
         fixture.write(
             "tsconfig.json",
             r#"{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"]}"#,
@@ -46,16 +40,12 @@ impl Fixture {
     }
 
     fn typescript_only() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-ts-referrers-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("src")).unwrap();
-        let fixture = Self(root);
+        let dir = tempfile::Builder::new()
+            .prefix("type-tune-ts-referrers-")
+            .tempdir()
+            .unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let fixture = Self(dir);
         fixture.write(
             "tsconfig.json",
             r#"{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"]}"#,
@@ -73,7 +63,7 @@ impl Fixture {
     }
 
     fn write(&self, path: &str, content: &str) {
-        let file = self.0.join(path);
+        let file = self.path().join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
     }
@@ -117,7 +107,7 @@ impl Fixture {
     fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
         let mut files = Vec::new();
         for path in ["src/model.ts", "src/one.ts", "src/two.ts", "src/Card.vue"] {
-            let file = self.0.join(path);
+            let file = self.path().join(path);
             if file.exists() {
                 files.push((file.clone(), fs::read(&file).unwrap()));
             }
@@ -131,7 +121,7 @@ impl Fixture {
 
     fn run_with_path(&self, args: &[&str], path: Option<&str>) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_type-tune"));
-        command.current_dir(&self.0).args(args);
+        command.current_dir(&self.path()).args(args);
         if let Some(path) = path {
             command.env("PATH", path);
         }
@@ -167,9 +157,9 @@ fn write_compiler_stub(root: &std::path::Path, name: &str, body: &str) {
 }
 
 fn select_user(fixture: &Fixture, destination: &str) {
-    let markdown = fs::read_to_string(fixture.0.join("plan.md")).unwrap();
+    let markdown = fs::read_to_string(fixture.path().join("plan.md")).unwrap();
     let plan_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(fixture.0.join("plan.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(fixture.path().join("plan.json")).unwrap()).unwrap();
     let user = plan_json["entries"]
         .as_array()
         .unwrap()
@@ -267,8 +257,8 @@ fn scan_reports_vue_referrers_but_evidence_blocks_apply() {
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     select_user(&fixture, "src/domain/user.ts");
-    write_compiler_stub(&fixture.0, "tsc", "#!/bin/sh\nexit 0\n");
-    write_compiler_stub(&fixture.0, "vue-tsc", "#!/bin/sh\nexit 0\n");
+    write_compiler_stub(&fixture.path(), "tsc", "#!/bin/sh\nexit 0\n");
+    write_compiler_stub(&fixture.path(), "vue-tsc", "#!/bin/sh\nexit 0\n");
     let before = fixture.snapshot();
     for args in [
         vec![
@@ -290,8 +280,8 @@ fn scan_reports_vue_referrers_but_evidence_blocks_apply() {
         );
         assert!(text.contains("before any files were changed"), "{text}");
         assert_eq!(fixture.snapshot(), before);
-        assert!(!fixture.0.join("src/domain").exists());
-        assert_no_transaction_artifacts(&fixture.0);
+        assert!(!fixture.path().join("src/domain").exists());
+        assert_no_transaction_artifacts(&fixture.path());
     }
 }
 
@@ -308,7 +298,7 @@ fn unresolved_vue_file_blocks_an_otherwise_safe_move_without_writing() {
     );
     fixture.establish_vue_evidence();
     let before = fixture.snapshot();
-    let plain_before = fs::read(fixture.0.join("src/Plain.vue")).unwrap();
+    let plain_before = fs::read(fixture.path().join("src/Plain.vue")).unwrap();
 
     let scan = fixture.run(&[
         "scan",
@@ -379,10 +369,10 @@ fn unresolved_vue_file_blocks_an_otherwise_safe_move_without_writing() {
         );
         assert_eq!(fixture.snapshot(), before);
         assert_eq!(
-            fs::read(fixture.0.join("src/Plain.vue")).unwrap(),
+            fs::read(fixture.path().join("src/Plain.vue")).unwrap(),
             plain_before
         );
-        assert!(!fixture.0.join("src/domain").exists());
+        assert!(!fixture.path().join("src/domain").exists());
     }
 }
 
@@ -402,8 +392,8 @@ fn typescript_only_moves_do_not_need_vue_evidence_or_vue_tsc() {
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     select_user(&fixture, "src/domain/user.ts");
-    write_compiler_stub(&fixture.0, "tsc", "#!/bin/sh\nexit 0\n");
-    assert!(!fixture.0.join("node_modules/.bin/vue-tsc").exists());
+    write_compiler_stub(&fixture.path(), "tsc", "#!/bin/sh\nexit 0\n");
+    assert!(!fixture.path().join("node_modules/.bin/vue-tsc").exists());
     let dry_run = fixture.run_with_path(
         &[
             "apply",
@@ -416,13 +406,13 @@ fn typescript_only_moves_do_not_need_vue_evidence_or_vue_tsc() {
         Some(""),
     );
     assert!(dry_run.status.success(), "{}", output_text(&dry_run));
-    assert!(!fixture.0.join("src/domain").exists());
+    assert!(!fixture.path().join("src/domain").exists());
     let applied = fixture.run_with_path(
         &["apply", "--plan", "plan.json", "--markdown", "plan.md"],
         Some(""),
     );
     assert!(applied.status.success(), "{}", output_text(&applied));
-    assert!(fixture.0.join("src/domain/user.ts").is_file());
+    assert!(fixture.path().join("src/domain/user.ts").is_file());
 }
 
 #[test]
@@ -441,9 +431,9 @@ fn vue_project_rejects_apply_before_vue_tsc_when_effective_semantics_are_unverif
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     select_user(&fixture, "src/domain/user.ts");
-    write_compiler_stub(&fixture.0, "tsc", "#!/bin/sh\nexit 0\n");
+    write_compiler_stub(&fixture.path(), "tsc", "#!/bin/sh\nexit 0\n");
     write_compiler_stub(
-        &fixture.0,
+        &fixture.path(),
         "vue-tsc",
         "#!/bin/sh\necho 'should-not-run' >&2\nexit 1\n",
     );
@@ -463,7 +453,7 @@ fn vue_project_rejects_apply_before_vue_tsc_when_effective_semantics_are_unverif
         assert!(!text.contains("should-not-run"), "{text}");
         assert!(text.contains("before any files were changed"), "{text}");
         assert_eq!(fixture.snapshot(), before);
-        assert!(!fixture.0.join("src/domain").exists());
-        assert_no_transaction_artifacts(&fixture.0);
+        assert!(!fixture.path().join("src/domain").exists());
+        assert_no_transaction_artifacts(&fixture.path());
     }
 }

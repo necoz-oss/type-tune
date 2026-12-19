@@ -523,10 +523,7 @@ fn common_ancestor(paths: &BTreeSet<PathBuf>) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs;
 
     use super::{load_package_module_aliases, load_project_config};
 
@@ -576,13 +573,8 @@ mod tests {
 
     #[test]
     fn uses_explicit_include_patterns() {
-        let path = std::env::temp_dir().join(format!(
-            "type-tune-{}.json",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let path = dir.path().join("fixture.json");
         fs::write(&path, r#"{"include":["src/**/*.ts"],"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]},"rootDirs":["src","virtual"],"moduleSuffixes":[".native",""]}}"#).expect("writes fixture");
         let config = load_project_config(&path).expect("loads");
         assert_eq!(config.project_root, path.parent().expect("has parent"));
@@ -603,13 +595,8 @@ mod tests {
 
     #[test]
     fn loads_package_module_aliases() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-package-self-reference-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
         fs::write(
             root.join("package.json"),
@@ -644,13 +631,8 @@ mod tests {
 
     #[test]
     fn selects_package_import_conditions_by_module_kind() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-package-import-conditions-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
         fs::write(
             root.join("package.json"),
@@ -684,13 +666,8 @@ mod tests {
 
     #[test]
     fn enables_node_package_conditions_for_supported_node_modules() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-node-module-conditions-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
 
         for module in ["node16", "node18", "node20", "nodenext"] {
@@ -711,13 +688,8 @@ mod tests {
 
     #[test]
     fn inherits_same_directory_relative_extends() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-config-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
         fs::write(
             root.join("base.json"),
@@ -739,13 +711,8 @@ mod tests {
 
     #[test]
     fn resolves_cross_directory_extends_against_each_config_directory() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-config-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(root.join("configs")).expect("creates fixture");
         fs::write(
             root.join("base.json"),
@@ -771,13 +738,8 @@ mod tests {
 
     #[test]
     fn resolves_inherited_paths_without_base_url_against_their_config_directory() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-config-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(root.join("configs")).expect("creates fixture");
         fs::write(
             root.join("configs/base.json"),
@@ -801,13 +763,8 @@ mod tests {
 
     #[test]
     fn resolves_package_tsconfig_extends_without_widening_the_project_root() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-package-config-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         let package = root.join("node_modules/@scope/config");
         fs::create_dir_all(&package).expect("creates package config");
         fs::write(
@@ -832,13 +789,8 @@ mod tests {
 
     #[test]
     fn merges_tsconfig_extends_arrays_in_declaration_order() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-config-array-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
         fs::write(
             root.join("first.json"),
@@ -1012,13 +964,8 @@ mod tests {
 
     #[test]
     fn accepts_jsonc_comments_and_trailing_commas() {
-        let path = std::env::temp_dir().join(format!(
-            "type-tune-jsonc-{}.json",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let path = dir.path().join("fixture.json");
         fs::write(
             &path,
             "{\n  // Scan source files.\n  \"include\": [\"src/**/*.ts\",],\n  /* Alias root. */\n  \"compilerOptions\": { \"baseUrl\": \".\", },\n}",
@@ -1069,13 +1016,8 @@ mod tests {
 
     #[test]
     fn excludes_out_dir_unless_exclude_is_explicit() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-outdir-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
         fs::write(
             root.join("default.json"),
@@ -1101,13 +1043,8 @@ mod tests {
 
     #[test]
     fn keeps_an_explicit_empty_files_list() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-empty-files-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
         fs::write(root.join("tsconfig.json"), r#"{"files":[]}"#).expect("writes config");
         fs::write(root.join("base.json"), r#"{"files":[],"include":["src"]}"#)

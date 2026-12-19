@@ -557,7 +557,7 @@ pub(crate) fn is_generated_path(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf};
+    use std::fs;
     #[cfg(unix)]
     use std::{os::unix::fs::symlink, path::Path};
 
@@ -578,26 +578,15 @@ mod tests {
         assert!(!directory_may_match("src-old", "src/**/*.ts"));
     }
 
-    fn temporary_directory(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "type-tune-{label}-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ))
+    fn temporary_directory() -> tempfile::TempDir {
+        tempfile::tempdir().expect("creates fixture")
     }
 
     #[test]
     #[cfg(unix)]
     fn skips_dangling_symbolic_links_when_reading_source_text() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-dangling-symlink-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
         let dangling = root.join("dangling.ts");
         symlink(root.join("missing-target.ts"), &dangling).expect("creates symlink");
@@ -605,7 +594,6 @@ mod tests {
             read_typescript_source_text(Path::new(&dangling)).expect("reads"),
             None
         );
-        fs::remove_dir_all(root).expect("removes fixture");
     }
 
     #[test]
@@ -670,7 +658,8 @@ mod tests {
 
     #[test]
     fn includes_d_tsx_sources_but_skips_declaration_files() {
-        let root = temporary_directory("d-tsx-source");
+        let dir = temporary_directory();
+        let root = dir.path();
         fs::create_dir_all(root.join("src")).expect("creates fixture");
         fs::write(
             root.join("src/shared.d.tsx"),
@@ -691,7 +680,6 @@ mod tests {
             discover_typescript_resolution_files(&root, false).expect("discovers resolution files"),
             vec![root.join("src/globals.d.ts"), root.join("src/shared.d.tsx")]
         );
-        fs::remove_dir_all(root).expect("removes fixture");
     }
 
     #[test]
