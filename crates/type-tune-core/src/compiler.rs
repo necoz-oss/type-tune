@@ -297,10 +297,7 @@ fn tsc_binary_name() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs;
 
     use super::{resolve_typescript_compiler, tsc_binary_name};
 
@@ -389,13 +386,8 @@ mod tests {
 
     #[test]
     fn prefers_a_project_local_typescript_compiler() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-compiler-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         let compiler = root.join("node_modules/.bin").join(tsc_binary_name());
         fs::create_dir_all(compiler.parent().expect("parent")).expect("creates fixture");
         fs::write(&compiler, "placeholder").expect("writes fixture");
@@ -405,7 +397,8 @@ mod tests {
 
     #[test]
     fn falls_back_to_path_compiler() {
-        let root = std::env::temp_dir().join("type-tune-missing-compiler");
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         assert_eq!(
             resolve_typescript_compiler(&root),
             std::path::PathBuf::from(tsc_binary_name())
@@ -414,13 +407,8 @@ mod tests {
 
     #[test]
     fn finds_a_compiler_in_a_parent_workspace() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-parent-compiler-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         let compiler = root.join("node_modules/.bin").join(tsc_binary_name());
         let project = root.join("packages/app");
         fs::create_dir_all(&project).expect("creates project");

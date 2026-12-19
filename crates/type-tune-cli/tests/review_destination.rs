@@ -1,30 +1,21 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct Fixture(tempfile::TempDir);
 impl Fixture {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-review-destination-{}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("src/feature")).unwrap();
-        let fixture = Self(root);
+        let dir = tempfile::Builder::new()
+            .prefix("type-tune-review-destination-")
+            .tempdir()
+            .unwrap();
+        fs::create_dir_all(dir.path().join("src/feature")).unwrap();
+        let fixture = Self(dir);
         fixture.write("tsconfig.json", r#"{"compilerOptions":{"strict":true,"noEmit":true,"baseUrl":".","paths":{"@/*":["src/*"]},"ignoreDeprecations":"6.0"},"include":["src"]}"#);
         fixture.write(
             "src/feature/source.ts",
@@ -54,7 +45,7 @@ impl Fixture {
         fixture
     }
     fn write(&self, path: &str, content: &str) {
-        let p = self.0.join(path);
+        let p = self.path().join(path);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, content).unwrap();
     }
@@ -65,7 +56,7 @@ impl Fixture {
             &std::env::var_os("PATH").unwrap_or_default(),
         ));
         Command::new(env!("CARGO_BIN_EXE_type-tune"))
-            .current_dir(&self.0)
+            .current_dir(&self.path())
             .env("PATH", std::env::join_paths(paths).unwrap())
             .args(args)
             .output()
@@ -89,8 +80,8 @@ impl Fixture {
     }
     fn select(&self, assignments: &[(&str, &str)]) {
         let plan: serde_json::Value =
-            serde_json::from_slice(&fs::read(self.0.join("plan.json")).unwrap()).unwrap();
-        let mut markdown = fs::read_to_string(self.0.join("plan.md")).unwrap();
+            serde_json::from_slice(&fs::read(self.path().join("plan.json")).unwrap()).unwrap();
+        let mut markdown = fs::read_to_string(self.path().join("plan.md")).unwrap();
         for (name, destination) in assignments {
             let candidate = plan["entries"]
                 .as_array()
@@ -156,13 +147,13 @@ fn rejects_invalid_assignments_and_untrusted_plans_before_writing() {
         f.plan();
         f.select(&assignments);
         assert_rejected(f.apply(true), expected);
-        assert!(!f.0.join("src/new").exists());
+        assert!(!f.path().join("src/new").exists());
     }
     let f = Fixture::new();
     f.plan();
     f.select(&[("A", "src/new/a.ts")]);
     let mut plan: serde_json::Value =
-        serde_json::from_slice(&fs::read(f.0.join("plan.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(f.path().join("plan.json")).unwrap()).unwrap();
     let entry = plan["entries"]
         .as_array_mut()
         .unwrap()
@@ -189,8 +180,8 @@ fn rejects_destination_through_outside_symlink() {
     let f = Fixture::new();
     let outside = Fixture::new();
     f.write("tsconfig.json", r#"{"compilerOptions":{"strict":true,"noEmit":true,"baseUrl":".","paths":{"@/*":["src/*"]},"ignoreDeprecations":"6.0"},"include":["src"],"exclude":["src/escape"]}"#);
-    fs::create_dir(outside.0.join("empty")).unwrap();
-    symlink(outside.0.join("empty"), f.0.join("src/escape")).unwrap();
+    fs::create_dir(outside.path().join("empty")).unwrap();
+    symlink(outside.path().join("empty"), f.path().join("src/escape")).unwrap();
     f.plan();
     f.select(&[("A", "src/escape/new.ts")]);
     assert_rejected(f.apply(true), "escapes project root");
@@ -212,20 +203,23 @@ fn applies_custom_destinations_and_rolls_back_dry_run() {
         ("B", "src/domain/types/shared.ts"),
         ("C", "src/separate/types/other.ts"),
     ]);
-    let before = fs::read(f.0.join("src/feature/source.ts")).unwrap();
+    let before = fs::read(f.path().join("src/feature/source.ts")).unwrap();
     let out = f.apply(true);
     assert!(out.status.success(), "{}", error(&out));
-    assert_eq!(before, fs::read(f.0.join("src/feature/source.ts")).unwrap());
-    assert!(!f.0.join("src/domain").exists());
-    assert!(!f.0.join("src/separate").exists());
+    assert_eq!(
+        before,
+        fs::read(f.path().join("src/feature/source.ts")).unwrap()
+    );
+    assert!(!f.path().join("src/domain").exists());
+    assert!(!f.path().join("src/separate").exists());
     let out = f.apply(false);
     assert!(out.status.success(), "{}", error(&out));
-    let dest = fs::read_to_string(f.0.join("src/domain/types/shared.ts")).unwrap();
+    let dest = fs::read_to_string(f.path().join("src/domain/types/shared.ts")).unwrap();
     assert!(dest.contains("type A") && dest.contains("type B"));
-    assert!(f.0.join("src/separate/types/other.ts").exists());
-    let referrer = fs::read_to_string(f.0.join("src/one.ts")).unwrap();
+    assert!(f.path().join("src/separate/types/other.ts").exists());
+    let referrer = fs::read_to_string(f.path().join("src/one.ts")).unwrap();
     assert!(referrer.contains("@/domain/types/shared"), "{referrer}");
-    let barrel = fs::read_to_string(f.0.join("src/feature/index.ts")).unwrap();
+    let barrel = fs::read_to_string(f.path().join("src/feature/index.ts")).unwrap();
     assert!(barrel.contains("domain/types/shared"), "{barrel}");
 }
 
@@ -241,12 +235,15 @@ fn compiler_failure_rolls_back_custom_destination() {
     f.write("src/broken.ts", "export const broken: string = 42;\n");
     f.plan();
     f.select(&[("A", "src/new/nested/a.ts")]);
-    let before = fs::read(f.0.join("src/feature/source.ts")).unwrap();
+    let before = fs::read(f.path().join("src/feature/source.ts")).unwrap();
     assert_rejected(f.apply(true), "rolled back");
-    assert_eq!(before, fs::read(f.0.join("src/feature/source.ts")).unwrap());
-    assert!(!f.0.join("src/new").exists());
     assert_eq!(
-        fs::read_to_string(f.0.join("src/broken.ts")).unwrap(),
+        before,
+        fs::read(f.path().join("src/feature/source.ts")).unwrap()
+    );
+    assert!(!f.path().join("src/new").exists());
+    assert_eq!(
+        fs::read_to_string(f.path().join("src/broken.ts")).unwrap(),
         "export const broken: string = 42;\n"
     );
 }

@@ -272,75 +272,52 @@ fn common_component_prefix_len(left: &[Component<'_>], right: &[Component<'_>]) 
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        path::Path,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::path::Path;
 
     use super::{compiler_project, normalize_project_input_path};
 
     #[test]
     fn reports_the_unresolvable_compiler_project_path() {
-        let missing = format!(
-            "type-tune-missing-project-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        );
-        let error = compiler_project(Path::new(&missing)).expect_err("missing project fails");
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-project");
+        let missing = missing.to_str().expect("utf8");
+        let error = compiler_project(Path::new(missing)).expect_err("missing project fails");
 
-        assert!(error.contains(&missing));
+        assert!(error.contains(missing));
         assert!(error.starts_with("Could not resolve "));
     }
 
     #[test]
     fn normalizes_absolute_paths_inside_the_project() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-project-path-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         std::fs::create_dir_all(root.join("src")).expect("creates fixture");
         std::fs::write(root.join("tsconfig.json"), "{}\n").expect("writes config");
         let source_path = root.join("src/shared.ts");
         std::fs::write(&source_path, "export type Shared = {};\n").expect("writes source");
 
-        let normalized = normalize_project_input_path(&root, source_path.to_str().expect("utf8"))
+        let normalized = normalize_project_input_path(root, source_path.to_str().expect("utf8"))
             .expect("normalizes source");
         assert_eq!(normalized, "src/shared.ts");
 
         let destination_path = root.join("src/common/shared.ts");
         let normalized =
-            normalize_project_input_path(&root, destination_path.to_str().expect("utf8"))
+            normalize_project_input_path(root, destination_path.to_str().expect("utf8"))
                 .expect("normalizes destination");
         assert_eq!(normalized, "src/common/shared.ts");
-        std::fs::remove_dir_all(root).expect("removes fixture");
     }
 
     #[test]
     fn rejects_absolute_paths_outside_the_project() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-project-boundary-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        let outside = std::env::temp_dir().join(format!(
-            "type-tune-outside-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).expect("creates project");
+        let dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let outside = outside_dir.path().join("outside.ts");
+        std::fs::create_dir_all(root).expect("creates project");
         std::fs::write(root.join("tsconfig.json"), "{}\n").expect("writes config");
         std::fs::write(&outside, "export type Outside = {};\n").expect("writes outside file");
 
-        let error = normalize_project_input_path(&root, outside.to_str().expect("utf8"))
+        let error = normalize_project_input_path(root, outside.to_str().expect("utf8"))
             .expect_err("rejects outside path");
 
         assert_eq!(
@@ -350,7 +327,5 @@ mod tests {
                 outside.display()
             )
         );
-        std::fs::remove_dir_all(root).expect("removes project");
-        std::fs::remove_file(outside).expect("removes outside file");
     }
 }

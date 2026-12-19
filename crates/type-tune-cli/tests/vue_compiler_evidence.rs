@@ -8,17 +8,15 @@ use std::{
 };
 
 struct Fixture {
-    root: PathBuf,
+    dir: tempfile::TempDir,
     compiler: PathBuf,
 }
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
 impl Fixture {
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
     fn with_vue() -> Self {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -34,16 +32,12 @@ impl Fixture {
             .unwrap();
         assert!(resolve.status.success(), "{}", output_text(&resolve));
         let compiler = PathBuf::from(String::from_utf8(resolve.stdout).unwrap().trim());
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-vue-evidence-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("src")).unwrap();
-        let fixture = Self { root, compiler };
+        let dir = tempfile::Builder::new()
+            .prefix("type-tune-vue-evidence-")
+            .tempdir()
+            .unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let fixture = Self { dir, compiler };
         fixture.write(
             "tsconfig.json",
             r#"{"compilerOptions":{"strict":true,"noEmit":true,"module":"ESNext","moduleResolution":"Bundler"},"include":["src"]}"#,
@@ -79,16 +73,12 @@ impl Fixture {
             .unwrap();
         assert!(resolve.status.success(), "{}", output_text(&resolve));
         let compiler = PathBuf::from(String::from_utf8(resolve.stdout).unwrap().trim());
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-ts-only-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("src")).unwrap();
-        let fixture = Self { root, compiler };
+        let dir = tempfile::Builder::new()
+            .prefix("type-tune-ts-only-")
+            .tempdir()
+            .unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let fixture = Self { dir, compiler };
         fixture.write(
             "tsconfig.json",
             r#"{"compilerOptions":{"strict":true,"noEmit":true,"module":"ESNext","moduleResolution":"Bundler"},"include":["src"]}"#,
@@ -106,14 +96,14 @@ impl Fixture {
     }
 
     fn write(&self, path: &str, content: &str) {
-        let file = self.root.join(path);
+        let file = self.root().join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
     }
 
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_type-tune"))
-            .current_dir(&self.root)
+            .current_dir(self.root())
             .args(args)
             .output()
             .unwrap()
@@ -219,7 +209,7 @@ fn snapshot(
 }
 
 fn select_person(fixture: &Fixture) {
-    let plan_path = fixture.root.join("plan.json");
+    let plan_path = fixture.root().join("plan.json");
     let mut plan: serde_json::Value =
         serde_json::from_slice(&fs::read(&plan_path).unwrap()).unwrap();
     for entry in plan["entries"].as_array_mut().unwrap() {
@@ -301,7 +291,7 @@ fn established_profile_stays_fail_closed_for_effective_semantics() {
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     let plan_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(fixture.root.join("plan.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(fixture.root().join("plan.json")).unwrap()).unwrap();
     assert_eq!(plan_json["resolution"]["mode"], "native");
     assert!(
         plan_json["resolution"]
@@ -381,7 +371,7 @@ fn evidence_drift_rejects_apply_without_writes() {
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     // Plan has no authorizing vueEvidenceFingerprint; apply is blocked by unresolved Vue evidence.
-    let before = snapshot(&fixture.root);
+    let before = snapshot(&fixture.root());
     for dry_run in [false, true] {
         let mut args = vec!["apply", "--plan", "plan.json", "--accept-unreviewed"];
         if dry_run {
@@ -396,23 +386,23 @@ fn evidence_drift_rejects_apply_without_writes() {
                 || text.contains("dependencies cannot be established"),
             "{text}"
         );
-        assert_eq!(snapshot(&fixture.root), before);
+        assert_eq!(snapshot(&fixture.root()), before);
     }
 
     fixture.write(
         "src/Card.vue",
         "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p v-pre>Changed</p></template>\n",
     );
-    let before_drift = snapshot(&fixture.root);
+    let before_drift = snapshot(&fixture.root());
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
     assert!(!apply.status.success(), "{}", output_text(&apply));
-    assert_eq!(snapshot(&fixture.root), before_drift);
+    assert_eq!(snapshot(&fixture.root()), before_drift);
 }
 
 #[test]
 fn typescript_only_reviewed_apply_workflow_succeeds() {
     let fixture = Fixture::typescript_only();
-    stub_tsc(&fixture.root);
+    stub_tsc(&fixture.root());
     let scan = fixture.run(&[
         "scan",
         "--project",
@@ -443,7 +433,7 @@ fn typescript_only_reviewed_apply_workflow_succeeds() {
     assert!(plan.status.success(), "{}", output_text(&plan));
     select_person(&fixture);
 
-    let before_dry = snapshot(&fixture.root);
+    let before_dry = snapshot(&fixture.root());
     let dry_run = fixture.run(&[
         "apply",
         "--plan",
@@ -452,15 +442,15 @@ fn typescript_only_reviewed_apply_workflow_succeeds() {
         "--dry-run",
     ]);
     assert!(dry_run.status.success(), "{}", output_text(&dry_run));
-    assert_eq!(snapshot(&fixture.root), before_dry);
+    assert_eq!(snapshot(&fixture.root()), before_dry);
 
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
     assert!(apply.status.success(), "{}", output_text(&apply));
     assert!(
-        fixture.root.join("src/types/person.ts").is_file() || {
+        fixture.root().join("src/types/person.ts").is_file() || {
             // Destination may vary; ensure model was rewritten or destination created.
-            let model = fs::read_to_string(fixture.root.join("src/model.ts")).unwrap();
-            model.contains("export type") || fixture.root.join("src").exists()
+            let model = fs::read_to_string(fixture.root().join("src/model.ts")).unwrap();
+            model.contains("export type") || fixture.root().join("src").exists()
         }
     );
 }
@@ -527,7 +517,7 @@ fn establishment_rejects_symlinked_type_tune_directory() {
     use std::os::unix::fs::symlink;
     let fixture = Fixture::with_vue();
     let outside = tempfile::tempdir().unwrap();
-    symlink(outside.path(), fixture.root.join(".type-tune")).unwrap();
+    symlink(outside.path(), fixture.root().join(".type-tune")).unwrap();
     let compiler = fixture.compiler.to_string_lossy().into_owned();
     let rejected = fixture.run(&[
         "establish-vue-compiler-evidence",
@@ -599,17 +589,17 @@ fn controlled_integration_receipts_do_not_authorize_effective_semantics() {
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     let plan_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(fixture.root.join("plan.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(fixture.root().join("plan.json")).unwrap()).unwrap();
     assert!(
         plan_json["resolution"]
             .get("vueEvidenceFingerprint")
             .is_none()
     );
 
-    let before = snapshot(&fixture.root);
+    let before = snapshot(&fixture.root());
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
     assert!(!apply.status.success(), "{}", output_text(&apply));
-    assert_eq!(snapshot(&fixture.root), before);
+    assert_eq!(snapshot(&fixture.root()), before);
 
     fixture.write(
         "src/Hidden.vue",
@@ -656,7 +646,7 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     let plan_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(fixture.root.join("plan.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(fixture.root().join("plan.json")).unwrap()).unwrap();
     assert!(
         plan_json["resolution"]
             .get("vueEvidenceFingerprint")
@@ -668,10 +658,10 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
         "src/Card.vue",
         "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p v-pre>Changed</p></template>\n",
     );
-    let before = snapshot(&fixture.root);
+    let before = snapshot(&fixture.root());
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
     assert!(!apply.status.success(), "{}", output_text(&apply));
-    assert_eq!(snapshot(&fixture.root), before);
+    assert_eq!(snapshot(&fixture.root()), before);
 
     fixture.establish_integration();
     let plan = fixture.run(&[
@@ -689,21 +679,23 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
     ]);
     assert!(plan.status.success(), "{}", output_text(&plan));
     fs::write(
-        fixture.root.join(".type-tune/compiler-dom.global.prod.js"),
+        fixture
+            .root()
+            .join(".type-tune/compiler-dom.global.prod.js"),
         "mutated-compiler-bytes",
     )
     .unwrap();
-    let before_compiler = snapshot(&fixture.root);
+    let before_compiler = snapshot(&fixture.root());
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
     assert!(!apply.status.success(), "{}", output_text(&apply));
-    assert_eq!(snapshot(&fixture.root), before_compiler);
+    assert_eq!(snapshot(&fixture.root()), before_compiler);
 }
 
 #[test]
 fn validation_of_controlled_integration_is_read_only() {
     let fixture = Fixture::with_vue();
     fixture.establish_integration();
-    let before = snapshot(&fixture.root);
+    let before = snapshot(&fixture.root());
     let scan = fixture.run(&[
         "scan",
         "--project",
@@ -714,7 +706,7 @@ fn validation_of_controlled_integration_is_read_only() {
         "2",
     ]);
     assert!(scan.status.success(), "{}", output_text(&scan));
-    assert_eq!(snapshot(&fixture.root), before);
+    assert_eq!(snapshot(&fixture.root()), before);
 }
 
 #[test]
@@ -730,5 +722,5 @@ fn typescript_only_scan_does_not_require_vue_compiler_integration() {
         "2",
     ]);
     assert!(scan.status.success(), "{}", output_text(&scan));
-    assert!(!fixture.root.join(".type-tune").exists());
+    assert!(!fixture.root().join(".type-tune").exists());
 }

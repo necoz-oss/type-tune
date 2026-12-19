@@ -7,27 +7,34 @@ use std::{
 };
 
 struct Fixture {
-    root: PathBuf,
+    dir: tempfile::TempDir,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        for relative in ["node_modules/typescript", "node_modules/.bin/tsc"] {
+            let path = self.root().join(relative);
+            if path
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 }
 impl Fixture {
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
     fn new(version: &str, options: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-compiler-version-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::create_dir_all(root.join("scratch")).unwrap();
-        fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
-        let fixture = Self { root };
+        let dir = tempfile::Builder::new()
+            .prefix("type-tune-compiler-version-")
+            .tempdir()
+            .unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::create_dir_all(dir.path().join("scratch")).unwrap();
+        fs::create_dir_all(dir.path().join("node_modules/.bin")).unwrap();
+        let fixture = Self { dir };
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
@@ -45,11 +52,11 @@ impl Fixture {
         );
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&package, fixture.root.join("node_modules/typescript"))
+            std::os::unix::fs::symlink(&package, fixture.root().join("node_modules/typescript"))
                 .unwrap();
             std::os::unix::fs::symlink(
                 "../typescript/bin/tsc",
-                fixture.root.join("node_modules/.bin/tsc"),
+                fixture.root().join("node_modules/.bin/tsc"),
             )
             .unwrap();
         }
@@ -68,21 +75,21 @@ impl Fixture {
         fixture
     }
     fn write(&self, p: &str, s: &str) {
-        let path = self.root.join(p);
+        let path = self.root().join(p);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, s).unwrap();
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_type-tune"))
-            .current_dir(&self.root)
-            .env("TMPDIR", self.root.join("scratch"))
+            .current_dir(&self.root())
+            .env("TMPDIR", self.root().join("scratch"))
             .args(args)
             .output()
             .unwrap()
     }
     fn native(&self) -> Output {
-        Command::new(self.root.join("node_modules/.bin/tsc"))
-            .current_dir(&self.root)
+        Command::new(self.root().join("node_modules/.bin/tsc"))
+            .current_dir(&self.root())
             .args(["--noEmit", "--project", "tsconfig.json"])
             .output()
             .unwrap()
@@ -99,7 +106,7 @@ impl Fixture {
         ]);
         assert!(p.status.success(), "{}", text(&p));
         let json: serde_json::Value =
-            serde_json::from_slice(&fs::read(self.root.join("plan.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(self.root().join("plan.json")).unwrap()).unwrap();
         let id = json["entries"]
             .as_array()
             .unwrap()
@@ -108,7 +115,7 @@ impl Fixture {
             .unwrap()["candidate"]["id"]
             .as_str()
             .unwrap();
-        let markdown = fs::read_to_string(self.root.join("plan.md")).unwrap();
+        let markdown = fs::read_to_string(self.root().join("plan.md")).unwrap();
         let reviewed = markdown.replace(
             &format!("- [ignore] {id} `User`"),
             &format!("- [apply] {id} `User`"),
@@ -153,7 +160,7 @@ fn legacy_non_incremental_reviewed_dry_run_and_apply() {
         let native = f.native();
         assert!(native.status.success(), "{}", text(&native));
         f.plan();
-        let before = snapshot(&f.root);
+        let before = snapshot(&f.root());
         let dry = f.run(&[
             "apply",
             "--plan",
@@ -163,10 +170,13 @@ fn legacy_non_incremental_reviewed_dry_run_and_apply() {
             "--dry-run",
         ]);
         assert!(dry.status.success(), "TypeScript {version}: {}", text(&dry));
-        assert!(snapshot(&f.root) == before, "dry-run changed the snapshot");
+        assert!(
+            snapshot(&f.root()) == before,
+            "dry-run changed the snapshot"
+        );
         let applied = f.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
         assert!(applied.status.success(), "{}", text(&applied));
-        let after = snapshot(&f.root);
+        let after = snapshot(&f.root());
         let changed = before
             .keys()
             .chain(after.keys())
@@ -211,7 +221,7 @@ fn real_compilers_preserve_incremental_and_inherited_artifacts() {
     ] {
         let f = Fixture::new(version, options);
         f.plan();
-        let before = snapshot(&f.root);
+        let before = snapshot(&f.root());
         let dry = f.run(&[
             "apply",
             "--plan",
@@ -222,13 +232,13 @@ fn real_compilers_preserve_incremental_and_inherited_artifacts() {
         ]);
         assert!(dry.status.success(), "{version}: {}", text(&dry));
         assert!(
-            snapshot(&f.root) == before,
+            snapshot(&f.root()) == before,
             "new artifact leaked for {version}"
         );
         let native = f.native();
         assert!(native.status.success(), "{}", text(&native));
-        let existing = snapshot(&f.root);
-        assert!(f.root.join("cache/custom.tsbuildinfo").is_file());
+        let existing = snapshot(&f.root());
+        assert!(f.root().join("cache/custom.tsbuildinfo").is_file());
         let dry = f.run(&[
             "apply",
             "--plan",
@@ -239,14 +249,14 @@ fn real_compilers_preserve_incremental_and_inherited_artifacts() {
         ]);
         assert!(dry.status.success(), "{}", text(&dry));
         assert!(
-            snapshot(&f.root) == existing,
+            snapshot(&f.root()) == existing,
             "existing artifact changed for {version}"
         );
-        let original_artifact = fs::read(f.root.join("cache/custom.tsbuildinfo")).unwrap();
+        let original_artifact = fs::read(f.root().join("cache/custom.tsbuildinfo")).unwrap();
         let apply = f.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
         assert!(apply.status.success(), "{}", text(&apply));
         assert_eq!(
-            fs::read(f.root.join("cache/custom.tsbuildinfo")).unwrap(),
+            fs::read(f.root().join("cache/custom.tsbuildinfo")).unwrap(),
             original_artifact
         );
         assert!(f.native().status.success());
@@ -271,7 +281,7 @@ fn real_compilers_preserve_incremental_and_inherited_artifacts() {
             ),
         );
         f.plan();
-        let before = snapshot(&f.root);
+        let before = snapshot(&f.root());
         let dry = f.run(&[
             "apply",
             "--plan",
@@ -286,7 +296,7 @@ fn real_compilers_preserve_incremental_and_inherited_artifacts() {
             text(&dry)
         );
         assert!(
-            snapshot(&f.root) == before,
+            snapshot(&f.root()) == before,
             "inherited configuration leaked build info"
         );
     }
@@ -301,7 +311,7 @@ fn real_compilers_preserve_incremental_and_inherited_artifacts() {
         r#"{"extends":"example-config","include":["src"]}"#,
     );
     f.plan();
-    let before = snapshot(&f.root);
+    let before = snapshot(&f.root());
     let dry = f.run(&[
         "apply",
         "--plan",
@@ -312,7 +322,7 @@ fn real_compilers_preserve_incremental_and_inherited_artifacts() {
     ]);
     assert!(dry.status.success(), "package extends: {}", text(&dry));
     assert!(
-        snapshot(&f.root) == before,
+        snapshot(&f.root()) == before,
         "package config leaked build info"
     );
 }
@@ -323,7 +333,7 @@ fn compiler_errors_and_invalid_options_are_not_suppressed() {
     for version in ["55", "60"] {
         let f = Fixture::new(version, r#""composite":true,"incremental":false"#);
         f.plan();
-        let before = snapshot(&f.root);
+        let before = snapshot(&f.root());
         for dry in [true, false] {
             let mut args = vec!["apply", "--plan", "plan.json", "--markdown", "plan.md"];
             if dry {
@@ -332,12 +342,12 @@ fn compiler_errors_and_invalid_options_are_not_suppressed() {
             let output = f.run(&args);
             assert!(!output.status.success());
             assert!(text(&output).contains("TS6379"), "{}", text(&output));
-            assert!(snapshot(&f.root) == before, "invalid config leaked files");
+            assert!(snapshot(&f.root()) == before, "invalid config leaked files");
         }
         let f = Fixture::new(version, r#""incremental":true"#);
         f.write("src/broken.ts", "export const broken: string = 42;\n");
         f.plan();
-        let before = snapshot(&f.root);
+        let before = snapshot(&f.root());
         for dry in [true, false] {
             let mut args = vec!["apply", "--plan", "plan.json", "--markdown", "plan.md"];
             if dry {
@@ -347,14 +357,14 @@ fn compiler_errors_and_invalid_options_are_not_suppressed() {
             assert!(!output.status.success());
             assert!(text(&output).contains("TS2322"), "{}", text(&output));
             assert!(
-                snapshot(&f.root) == before,
+                snapshot(&f.root()) == before,
                 "failed compiler validation leaked files"
             );
         }
     }
     let f = Fixture::new("55", r#""tsBuildInfoFile":"cache/custom.tsbuildinfo""#);
     f.plan();
-    let before = snapshot(&f.root);
+    let before = snapshot(&f.root());
     let output = f.run(&[
         "apply",
         "--plan",
@@ -365,7 +375,7 @@ fn compiler_errors_and_invalid_options_are_not_suppressed() {
     ]);
     assert!(!output.status.success());
     assert!(text(&output).contains("TS5069"), "{}", text(&output));
-    assert!(snapshot(&f.root) == before);
+    assert!(snapshot(&f.root()) == before);
 }
 
 #[test]
@@ -375,7 +385,7 @@ fn modern_non_incremental_compilers_accept_reviewed_moves() {
         let f = Fixture::new(version, r#""incremental":false"#);
         assert!(f.native().status.success());
         f.plan();
-        let before = snapshot(&f.root);
+        let before = snapshot(&f.root());
         let dry = f.run(&[
             "apply",
             "--plan",
@@ -385,7 +395,7 @@ fn modern_non_incremental_compilers_accept_reviewed_moves() {
             "--dry-run",
         ]);
         assert!(dry.status.success(), "{}", text(&dry));
-        assert!(snapshot(&f.root) == before);
+        assert!(snapshot(&f.root()) == before);
         let apply = f.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
         assert!(apply.status.success(), "{}", text(&apply));
         assert!(f.native().status.success());

@@ -445,11 +445,7 @@ fn cleanup_temporary_files(project_root: &Path, staged: &[StagedChange]) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeMap,
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{collections::BTreeMap, fs};
 
     use super::{
         cleanup_created_directories, stage_file_transaction, stage_temporary_file_with_nonce,
@@ -458,13 +454,8 @@ mod tests {
 
     #[test]
     fn writes_existing_and_new_project_files() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-transaction-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(root.join("src")).expect("creates fixture");
         fs::write(root.join("src/source.ts"), "before").expect("writes fixture");
         write_file_transaction(
@@ -724,13 +715,8 @@ mod tests {
 
     #[test]
     fn restores_committed_changes_on_rollback() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-transaction-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(root.join("src")).expect("creates fixture");
         fs::write(root.join("src/source.ts"), "before").expect("writes fixture");
         let mut transaction = stage_file_transaction(
@@ -836,13 +822,8 @@ mod tests {
 
     #[test]
     fn preserves_an_existing_temporary_file_on_collision() {
-        let root = std::env::temp_dir().join(format!(
-            "type-tune-transaction-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().expect("creates fixture");
+        let root = dir.path();
         fs::create_dir_all(&root).expect("creates fixture");
         let target = root.join("source.ts");
         let existing = root.join(".source.ts.type-tune-7-0");
