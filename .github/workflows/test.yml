@@ -22,6 +22,8 @@ jobs:
       - run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - run: cargo test --test native_resolution_boundary -- --include-ignored
       - run: cargo test --test vue_tsc_apply verifies_the_real_isolated_vue_analysis_profile -- --ignored
+      - run: cargo test -p type-tune-core vue_compiler_evidence
+      - run: cargo test --test vue_compiler_evidence
       - run: cargo test --test compiler_resolution_bridge -- --ignored --nocapture
       - run: cargo build -p type-tune
       - run: node scripts/windows-compiler-validation.mjs

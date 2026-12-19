@@ -131,6 +131,16 @@ pub(super) fn prepare_evidence_directory(root: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+pub(super) fn install_controlled_driver(root: &Path, destination: &Path) -> Result<()> {
+    reject_unsafe_destination(root, destination, "controlled Vue compiler driver")?;
+    atomic_replace_file(
+        root,
+        destination,
+        super::compiler::embedded_driver_source().as_bytes(),
+        "controlled Vue compiler driver",
+    )
+}
+
 pub(super) fn install_pinned_compiler(
     root: &Path,
     source: &Path,
