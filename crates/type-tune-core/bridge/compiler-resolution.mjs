@@ -15,6 +15,7 @@ const absolute = (name) => path.resolve(windows ? name.replace(/^\\\\\?\\([A-Za-
 const key = (name) => windows ? name.toLowerCase() : name;
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 const elapsed = (since) => Math.round(performance.now() - since);
+const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 function run(request) {
   if (request.protocol !== protocol) throw Error("Unsupported bridge request protocol.");
@@ -238,10 +239,15 @@ function run(request) {
   const graph = elapsed(graphStarted);
   if (request.validate) checkDiagnostics(ts.getPreEmitDiagnostics(program));
   if (denied) throw Error(denied);
+  const duplicateStarted = performance.now();
+  const duplicateGroups = request.includeDuplicates
+    ? structuralDuplicateGroups(ts, program, root, readFile)
+    : [];
+  const duplicateAnalysis = request.includeDuplicates ? elapsed(duplicateStarted) : 0;
   return {
     protocol, status: "complete", compilerVersion: ts.version, mode, sources, edges,
-    metadata: [...inputs].filter(([name]) => identities.get(name).role === "metadata"),
-    timings: { startup, compilerLoad, config, program: programMs, graph },
+    metadata: [...inputs].filter(([name]) => identities.get(name).role === "metadata"), duplicateGroups,
+    timings: { startup, compilerLoad, config, program: programMs, graph, duplicateAnalysis },
     peakRssKiB: process.resourceUsage().maxRSS,
   };
 
@@ -267,6 +273,125 @@ function run(request) {
         `TS${diagnostic.code}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`).join("\n"));
     }
   }
+}
+
+function structuralDuplicateGroups(ts, program, root, readProjectText) {
+  const checker = program.getTypeChecker();
+  const options = program.getCompilerOptions();
+  const buckets = new Map();
+  const packageCache = new Map();
+  let exportedTypeCount = 0;
+  for (const source of program.getSourceFiles()) {
+    if (source.isDeclarationFile || !source.fileName.startsWith(root + path.sep)) continue;
+    for (const node of source.statements) {
+      if ((!ts.isTypeAliasDeclaration(node) && !ts.isInterfaceDeclaration(node)) ||
+          !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ||
+          node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword) ||
+          node.typeParameters?.length) continue;
+      exportedTypeCount += 1;
+      if (exportedTypeCount > 10_000) throw Error("Structural duplicate declaration limit exceeded.");
+      const type = checker.getTypeAtLocation(node.name);
+      if (!(type.flags & ts.TypeFlags.Object)) continue;
+      const shape = objectShape(ts, checker, type, new Set(), options);
+      if (!shape) continue;
+      const sourcePath = path.relative(root, source.fileName).split(path.sep).join('/');
+      const start = node.getStart(source);
+      const position = source.getLineAndCharacterOfPosition(start);
+      const declaration = {
+        name: node.name.text,
+        kind: ts.isTypeAliasDeclaration(node) ? "typeAlias" : "interface",
+        sourcePath,
+        line: position.line + 1,
+        column: position.character + 1,
+        packageName: packageName(source.fileName),
+      };
+      const entry = buckets.get(shape.key) ?? { shape: shape.json, declarations: [] };
+      entry.declarations.push(declaration);
+      buckets.set(shape.key, entry);
+    }
+  }
+  function packageName(fileName) {
+    let directory = path.dirname(fileName);
+    while (directory.startsWith(root)) {
+      if (packageCache.has(directory)) return packageCache.get(directory);
+      const manifest = path.join(directory, "package.json");
+      try {
+        const text = readProjectText(manifest);
+        if (text !== undefined) {
+          const name = JSON.parse(text).name ?? null;
+          packageCache.set(directory, name);
+          return name;
+        }
+      } catch (error) {
+        throw Error(`Cannot inspect package boundary ${manifest}: ${error.message}`);
+      }
+      if (directory === root) break;
+      directory = path.dirname(directory);
+    }
+    return null;
+  }
+  return [...buckets.entries()]
+    .filter(([, value]) => value.declarations.length > 1)
+    .map(([key, value]) => ({
+      fingerprint: digest(key),
+      matchingEvidence: "exact compiler-resolved object property shape; names and declaration order ignored",
+      propertyCount: value.shape.length,
+      declarations: value.declarations.sort((a, b) =>
+        compareText(a.sourcePath, b.sourcePath) || a.line - b.line ||
+        a.column - b.column || compareText(a.name, b.name)),
+    }))
+    .sort((a, b) => compareText(a.fingerprint, b.fingerprint));
+}
+
+function objectShape(ts, checker, type, active, options) {
+  if (active.size > 64) return undefined;
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter |
+      ts.TypeFlags.Never | ts.TypeFlags.Intersection)) return undefined;
+  if (type.flags & ts.TypeFlags.Union) {
+    const members = type.types.map((member) => objectShape(ts, checker, member, active, options));
+    if (members.some((member) => !member)) return undefined;
+    const keys = [...new Set(members.map((member) => member.key))].sort(compareText);
+    return { key: `union:${JSON.stringify(keys)}`, json: [] };
+  }
+  if (type.flags & ts.TypeFlags.StringLiteral) return { key: `string:${JSON.stringify(type.value)}`, json: [] };
+  if (type.flags & ts.TypeFlags.NumberLiteral) return { key: `number:${type.value}`, json: [] };
+  if (type.flags & ts.TypeFlags.BooleanLiteral) return { key: `boolean:${checker.typeToString(type)}`, json: [] };
+  if (type.flags & ts.TypeFlags.String) return { key: "string", json: [] };
+  if (type.flags & ts.TypeFlags.Number) return { key: "number", json: [] };
+  if (type.flags & ts.TypeFlags.Boolean) return { key: "boolean", json: [] };
+  if (type.flags & ts.TypeFlags.BigInt) return { key: "bigint", json: [] };
+  if (type.flags & ts.TypeFlags.Null) return { key: "null", json: [] };
+  if (type.flags & ts.TypeFlags.Undefined) return { key: "undefined", json: [] };
+  if (!(type.flags & ts.TypeFlags.Object) || active.has(type)) return undefined;
+  if ((type.objectFlags & ts.ObjectFlags.Reference) && type.target?.typeParameters?.length) return undefined;
+  if (checker.getSignaturesOfType(type, ts.SignatureKind.Call).length ||
+      checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length ||
+      checker.getIndexInfosOfType(type).length) return undefined;
+  const symbols = checker.getPropertiesOfType(type);
+  if (symbols.length > 10_000) return undefined;
+  const next = new Set(active);
+  next.add(type);
+  const properties = [];
+  for (const symbol of symbols) {
+    const name = String(symbol.escapedName);
+    if (name.startsWith("__@")) return undefined;
+    const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
+    if (!declaration) return undefined;
+    const modifiers = ts.getCombinedModifierFlags(declaration);
+    if (modifiers & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) return undefined;
+    const readonly = (modifiers & ts.ModifierFlags.Readonly) !== 0;
+    const optional = (symbol.flags & ts.SymbolFlags.Optional) !== 0;
+    // The public checker API does not expose whether `undefined` on an optional property came
+    // from its source annotation or optional-property read semantics. Fail closed when TS gives
+    // those forms distinct write semantics.
+    if (optional && options.exactOptionalPropertyTypes) return undefined;
+    const propertyType = checker.getTypeOfSymbolAtLocation(symbol, declaration);
+    const nested = objectShape(ts, checker, propertyType, next, options);
+    if (!nested) return undefined;
+    properties.push({ name, optional, readonly, type: nested.key });
+  }
+  properties.sort((a, b) => compareText(a.name, b.name));
+  return { key: `object:${JSON.stringify(properties)}`, json: properties };
 }
 
 try {

@@ -191,6 +191,42 @@ pub struct ScanOutput {
         alias = "analysis_limitations"
     )]
     pub analysis_limitations: Vec<AnalysisLimitation>,
+    /// Exact structural duplicate groups reported by an explicitly selected Compiler Bridge scan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicate_groups: Vec<StructuralDuplicateGroup>,
+}
+
+/// A read-only group of exported declarations with the same supported object shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuralDuplicateGroup {
+    /// Deterministic SHA-256 fingerprint of the normalized property shape.
+    pub fingerprint: String,
+    /// Description of the exact comparison used.
+    pub matching_evidence: String,
+    /// Number of top-level properties in the matched shape.
+    pub property_count: usize,
+    /// Declarations in deterministic source order.
+    pub declarations: Vec<StructuralDuplicateDeclaration>,
+}
+
+/// Location of one declaration in a structural duplicate group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuralDuplicateDeclaration {
+    /// Exported alias or interface name.
+    pub name: String,
+    /// `typeAlias` or `interface`.
+    pub kind: String,
+    /// Project-relative POSIX path.
+    pub source_path: String,
+    /// One-based line number.
+    pub line: usize,
+    /// One-based column number.
+    pub column: usize,
+    /// Nearest package name, when its package.json declares one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_name: Option<String>,
 }
 
 #[cfg(test)]
@@ -231,6 +267,7 @@ mod tests {
             }],
             diagnostics: None,
             analysis_limitations: vec![],
+            duplicate_groups: vec![],
         };
         let json = serde_json::to_value(&output).expect("serializes");
         assert!(json["candidates"][0].get("countedReferrerCount").is_none());
