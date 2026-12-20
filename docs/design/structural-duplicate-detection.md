@@ -12,6 +12,12 @@ compares exported type aliases and interfaces that resolve to finite object shap
 declarations are reported under `duplicateGroups`; no declaration is selected, merged, rewritten,
 moved, or removed.
 
+Duplicate candidates are drawn from the same authorized implementation source set already used by
+Compiler Bridge scan, so TypeScript include/exclude behavior, imported in-project implementation
+sources, and `--include-generated` selection follow existing Bridge semantics.
+Package labels walk only within the canonical project root using path-relative containment. A
+symlinked package manifest whose canonical target escapes that root is ignored for labeling.
+
 ## Comparison
 
 The TypeScript checker resolves each declared type, including imported and aliased type references.
@@ -28,9 +34,9 @@ the public checker API does not expose enough information to distinguish an expl
 This is exact equality within that bounded representation, not bidirectional assignability. It
 does not infer equivalence for constructs the fingerprint does not represent. Generic declarations
 and generic instantiations, recursive shapes, intersections, index signatures, call/construct
-signatures, and unique-symbol brands are excluded. Other unsupported property types exclude the
-whole declaration from grouping. A textual brand property remains part of the shape, including its
-literal value.
+signatures, mapped types, private/protected class members, and unique-symbol brands are excluded. Other
+unsupported property types exclude the whole declaration from grouping. A textual brand property
+remains part of the shape, including its literal value.
 
 Groups are built by fingerprint buckets rather than comparing every pair. Fingerprints and
 declaration ordering use deterministic code point ordering. The nearest package name is shown when

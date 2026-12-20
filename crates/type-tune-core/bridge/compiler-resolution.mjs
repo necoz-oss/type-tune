@@ -241,7 +241,7 @@ function run(request) {
   if (denied) throw Error(denied);
   const duplicateStarted = performance.now();
   const duplicateGroups = request.includeDuplicates
-    ? structuralDuplicateGroups(ts, program, root, readFile)
+    ? structuralDuplicateGroups(ts, program, root, readFile, loaded)
     : [];
   const duplicateAnalysis = request.includeDuplicates ? elapsed(duplicateStarted) : 0;
   return {
@@ -275,14 +275,16 @@ function run(request) {
   }
 }
 
-function structuralDuplicateGroups(ts, program, root, readProjectText) {
+function structuralDuplicateGroups(ts, program, root, readProjectText, loaded) {
   const checker = program.getTypeChecker();
   const options = program.getCompilerOptions();
   const buckets = new Map();
   const packageCache = new Map();
+  const loadedByKey = new Map([...loaded].map(([name, identity]) => [key(name), identity]));
   let exportedTypeCount = 0;
   for (const source of program.getSourceFiles()) {
-    if (source.isDeclarationFile || !source.fileName.startsWith(root + path.sep)) continue;
+    const identity = loadedSource(source.fileName);
+    if (source.isDeclarationFile || !identity || identity.role !== "implementation") continue;
     for (const node of source.statements) {
       if ((!ts.isTypeAliasDeclaration(node) && !ts.isInterfaceDeclaration(node)) ||
           !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ||
@@ -294,7 +296,7 @@ function structuralDuplicateGroups(ts, program, root, readProjectText) {
       if (!(type.flags & ts.TypeFlags.Object)) continue;
       const shape = objectShape(ts, checker, type, new Set(), options);
       if (!shape) continue;
-      const sourcePath = path.relative(root, source.fileName).split(path.sep).join('/');
+      const sourcePath = path.relative(root, identity.logical).split(path.sep).join('/');
       const start = node.getStart(source);
       const position = source.getLineAndCharacterOfPosition(start);
       const declaration = {
@@ -303,7 +305,7 @@ function structuralDuplicateGroups(ts, program, root, readProjectText) {
         sourcePath,
         line: position.line + 1,
         column: position.character + 1,
-        packageName: packageName(source.fileName),
+        packageName: packageName(identity.logical),
       };
       const entry = buckets.get(shape.key) ?? { shape: shape.json, declarations: [] };
       entry.declarations.push(declaration);
@@ -312,23 +314,53 @@ function structuralDuplicateGroups(ts, program, root, readProjectText) {
   }
   function packageName(fileName) {
     let directory = path.dirname(fileName);
-    while (directory.startsWith(root)) {
-      if (packageCache.has(directory)) return packageCache.get(directory);
+    const visited = [];
+    while (isWithinRoot(directory)) {
+      const directoryKey = key(absolute(directory));
+      if (packageCache.has(directoryKey)) return packageCache.get(directoryKey);
+      visited.push(directory);
       const manifest = path.join(directory, "package.json");
       try {
-        const text = readProjectText(manifest);
+        let text;
+        try {
+          const canonical = absolute(fs.realpathSync.native(manifest));
+          if (!isWithinRoot(canonical) || key(canonical) !== key(absolute(manifest))) {
+            text = undefined;
+          } else {
+            text = readProjectText(manifest);
+          }
+        } catch (error) {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") text = undefined;
+          else throw error;
+        }
         if (text !== undefined) {
           const name = JSON.parse(text).name ?? null;
-          packageCache.set(directory, name);
+          for (const visitedDirectory of visited) {
+            packageCache.set(key(absolute(visitedDirectory)), name);
+          }
           return name;
         }
       } catch (error) {
         throw Error(`Cannot inspect package boundary ${manifest}: ${error.message}`);
       }
-      if (directory === root) break;
+      if (key(absolute(directory)) === key(root)) break;
       directory = path.dirname(directory);
     }
+    for (const visitedDirectory of visited) packageCache.set(key(absolute(visitedDirectory)), null);
     return null;
+  }
+  function loadedSource(fileName) {
+    const logical = absolute(fileName);
+    const identity = loaded.get(logical) ?? loadedByKey.get(key(logical));
+    if (!identity || !isWithinRoot(identity.logical)) return undefined;
+    return identity;
+  }
+  function isWithinRoot(fileName) {
+    const relative = path.relative(root, absolute(fileName));
+    if (relative === "") return true;
+    if (path.isAbsolute(relative)) return false;
+    const first = relative.split(path.sep)[0];
+    return first !== "..";
   }
   return [...buckets.entries()]
     .filter(([, value]) => value.declarations.length > 1)
@@ -363,6 +395,7 @@ function objectShape(ts, checker, type, active, options) {
   if (type.flags & ts.TypeFlags.Null) return { key: "null", json: [] };
   if (type.flags & ts.TypeFlags.Undefined) return { key: "undefined", json: [] };
   if (!(type.flags & ts.TypeFlags.Object) || active.has(type)) return undefined;
+  if (type.objectFlags & ts.ObjectFlags.Mapped) return undefined;
   if ((type.objectFlags & ts.ObjectFlags.Reference) && type.target?.typeParameters?.length) return undefined;
   if (checker.getSignaturesOfType(type, ts.SignatureKind.Call).length ||
       checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length ||

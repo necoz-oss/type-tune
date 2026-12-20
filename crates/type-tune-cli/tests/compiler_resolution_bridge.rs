@@ -286,13 +286,21 @@ export type Generic<T> = { value: T };
 export type Recursive = { next?: Recursive };
 export type OptionalDifferent = { readonly id: string; name: string; nested: { code: 1 | 2 } };
 export type ReadonlyDifferent = { id: string; name?: string; nested: { code: 1 | 2 } };
+export type MappedReadonly = Readonly<{ value: string }>;
+export type AnyValue = { value: any };
+class NominalA { private marker!: void; value!: string }
+export type NominalAliasA = NominalA;
 "#,
     );
     fixture.write(
         "src/b.ts",
-        r#"export interface Customer { nested: { code: 1 | 2 }; name?: string; readonly id: string }
+        r#"export interface Customer { nested: { code: 2 | 1 }; name?: string; readonly id: string }
 export type OtherBrand = { readonly __brand: unique symbol; value: string };
 export type DifferentLiteral = { nested: { code: 1 | 3 }; name?: string; readonly id: string };
+export interface ExplicitReadonly { readonly value: string }
+export type StringValue = { value: string };
+class NominalB { private marker!: void; value!: string }
+export type NominalAliasB = NominalB;
 "#,
     );
     fixture.write(
@@ -332,8 +340,16 @@ export type DifferentLiteral = { nested: { code: 1 | 3 }; name?: string; readonl
     .unwrap();
     assert_eq!(first["duplicateGroups"], second["duplicateGroups"]);
     let groups = first["duplicateGroups"].as_array().unwrap();
-    assert_eq!(groups.len(), 1);
-    let declarations = groups[0]["declarations"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    let main_group = groups
+        .iter()
+        .find(|group| {
+            group["declarations"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["name"] == "User"))
+        })
+        .unwrap();
+    let declarations = main_group["declarations"].as_array().unwrap();
     assert_eq!(declarations.len(), 3);
     assert_eq!(declarations[0]["name"], "User");
     assert_eq!(declarations[1]["name"], "Customer");
@@ -353,16 +369,26 @@ export type DifferentLiteral = { nested: { code: 1 | 3 }; name?: string; readonl
         "DifferentLiteral",
         "RefString",
         "RefNumber",
+        "NominalAliasA",
+        "NominalAliasB",
+        "AnyValue",
     ] {
         assert!(!names.contains(&excluded));
     }
-    assert_eq!(groups[0]["propertyCount"], 3);
+    assert_eq!(main_group["propertyCount"], 3);
     assert!(
-        groups[0]["matchingEvidence"]
+        main_group["matchingEvidence"]
             .as_str()
             .unwrap()
             .contains("exact")
     );
+    for unsupported in ["MappedReadonly", "ExplicitReadonly"] {
+        assert!(!groups.iter().any(|group| {
+            group["declarations"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["name"] == unsupported))
+        }));
+    }
     let text = String::from_utf8(success(fixture.bridge(&["scan"])).stdout).unwrap();
     assert!(text.contains("Structural duplicate candidates (review only):"));
     assert!(text.contains("User (src/a.ts:"));
@@ -387,6 +413,39 @@ fn projects_without_supported_duplicates_keep_duplicate_groups_empty() {
     assert!(
         json.get("duplicateGroups")
             .is_none_or(|groups| groups.as_array().is_some_and(Vec::is_empty))
+    );
+}
+
+#[test]
+#[ignore = "requires TypeScript 6.0"]
+fn duplicate_groups_follow_generated_file_selection() {
+    let fixture = Fixture::new(Some("60"));
+    fixture.config("ESNext", "bundler", json!({}));
+    fixture.write("src/model.ts", "export interface User { name: string }\n");
+    fixture.write("src/a.ts", "export type First = { id: string };\n");
+    fixture.write("src/b.ts", "export type Second = { id: number };\n");
+    fixture.write(
+        "generated/Generated.ts",
+        "export interface Generated { id: string }\n",
+    );
+    fixture.write_json(
+        "tsconfig.json",
+        &json!({"compilerOptions":{"target":"ES2020","module":"ESNext","moduleResolution":"bundler","types":[],"strict":true},"include":["src","generated"]}),
+    );
+
+    let default = success(fixture.bridge(&["scan", "--format", "json"]));
+    let default: Value = serde_json::from_slice(&default.stdout).unwrap();
+    assert!(default.get("duplicateGroups").is_none());
+    let included = success(fixture.bridge(&["scan", "--format", "json", "--include-generated"]));
+    let included: Value = serde_json::from_slice(&included.stdout).unwrap();
+    let declarations = included["duplicateGroups"][0]["declarations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(declarations.len(), 2);
+    assert!(
+        declarations
+            .iter()
+            .any(|entry| entry["sourcePath"] == "generated/Generated.ts")
     );
 }
 
@@ -725,6 +784,38 @@ fn resolves_peer_metadata_for_symlinked_packages_without_authorizing_implementat
         bridge_command(&fixture, &args),
         "before reading it",
     );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires TypeScript 6.0"]
+fn package_boundary_lookup_stays_inside_root_when_nested_manifest_is_a_symlink() {
+    let fixture = Fixture::new(Some("60"));
+    let outside = fixture._workspace.path().join("project-sibling");
+    fs::create_dir_all(&outside).unwrap();
+    let outside_manifest = outside.join("package.json");
+    fs::write(&outside_manifest, r#"{"name":"@outside"}"#).unwrap();
+    fixture.write("package.json", r#"{"name":"@inside"}"#);
+    fs::create_dir_all(fixture.path().join("src/other")).unwrap();
+    std::os::unix::fs::symlink(
+        &outside_manifest,
+        fixture.path().join("src/other/package.json"),
+    )
+    .unwrap();
+    fixture.write("src/a.ts", "export type Local = { value: string };\n");
+    fixture.write(
+        "src/other/b.ts",
+        "export interface Nested { value: string }\n",
+    );
+
+    let output = success(fixture.bridge(&["scan", "--format", "json"]));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let declarations = json["duplicateGroups"][0]["declarations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(declarations.len(), 2);
+    assert_eq!(declarations[0]["packageName"], "@inside");
+    assert_eq!(declarations[1]["packageName"], "@inside");
 }
 
 #[cfg(unix)]
