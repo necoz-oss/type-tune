@@ -123,6 +123,7 @@ pub fn scan_tsconfig_project(tsconfig_path: &Path, include_generated: bool) -> R
         candidates,
         analysis_limitations: limitations,
         vue_evidence_fingerprint,
+        duplicate_groups: Vec::new(),
     })
 }
 
@@ -135,6 +136,8 @@ pub struct ProjectScan {
     pub analysis_limitations: Vec<AnalysisLimitation>,
     /// Fingerprint of verified Vue compiler evidence when present.
     pub vue_evidence_fingerprint: Option<String>,
+    /// Structural duplicate groups. Populated only by an explicitly selected Compiler Bridge scan.
+    pub duplicate_groups: Vec<crate::model::StructuralDuplicateGroup>,
 }
 
 /// Loads a tsconfig for explain output, retaining candidates with unsupported dependencies.
@@ -247,7 +250,7 @@ pub fn scan_with_compiler(
     include_generated: bool,
     explain: bool,
 ) -> Result<CompilerProjectScan> {
-    let verified = bridge::verify(project, include_generated, false)?;
+    let verified = bridge::verify(project, include_generated, false, true)?;
     let config = verified.config;
     let diagnostics = if explain {
         unsupported_dependency_diagnostics(&writable_sources(&verified.parsed.analyzed))
@@ -272,6 +275,7 @@ pub fn scan_with_compiler(
             candidates,
             analysis_limitations: Vec::new(),
             vue_evidence_fingerprint: None,
+            duplicate_groups: verified.duplicate_groups,
         },
         diagnostics,
         sources: verified.sources,
@@ -285,7 +289,7 @@ pub fn scan_with_compiler(
 ///
 /// Returns an error for compiler diagnostics or an unverifiable rewritten graph.
 pub fn validate_compiler_graph(project: &Path, include_generated: bool) -> Result<()> {
-    bridge::verify(project, include_generated, true).map(|_| ())
+    bridge::verify(project, include_generated, true, false).map(|_| ())
 }
 
 /// Validates planned edit targets under the same source policy used for bridge inputs.

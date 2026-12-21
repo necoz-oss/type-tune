@@ -51,6 +51,7 @@ struct Request<'a> {
     compiler: &'a Path,
     include_generated: bool,
     validate: bool,
+    include_duplicates: bool,
     max_sources: usize,
     max_edges: usize,
 }
@@ -73,6 +74,8 @@ pub(crate) struct Evidence {
     metadata: Vec<(PathBuf, String)>,
     timings: Timings,
     peak_rss_ki_b: u64,
+    #[serde(default)]
+    pub duplicate_groups: Vec<crate::model::StructuralDuplicateGroup>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -121,6 +124,8 @@ struct Timings {
     config: u64,
     program: u64,
     graph: u64,
+    #[serde(default)]
+    duplicate_analysis: u64,
 }
 
 pub(crate) fn reject(message: impl std::fmt::Display) -> TypeTuneError {
@@ -141,7 +146,12 @@ pub(crate) fn project_path(project: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(crate) fn run(project: &Path, include_generated: bool, validate: bool) -> Result<Evidence> {
+pub(crate) fn run(
+    project: &Path,
+    include_generated: bool,
+    validate: bool,
+    include_duplicates: bool,
+) -> Result<Evidence> {
     let root = project
         .parent()
         .ok_or_else(|| reject("missing project directory"))?;
@@ -160,6 +170,7 @@ pub(crate) fn run(project: &Path, include_generated: bool, validate: bool) -> Re
         compiler: &compiler,
         include_generated,
         validate,
+        include_duplicates,
         max_sources: MAX_SOURCES,
         max_edges: MAX_EDGES,
     })

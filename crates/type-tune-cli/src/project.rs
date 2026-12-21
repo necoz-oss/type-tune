@@ -57,6 +57,7 @@ pub(crate) fn analyze_project(
                 candidates,
                 analysis_limitations,
                 vue_evidence_fingerprint,
+                duplicate_groups: Vec::new(),
             },
             diagnostics,
         )

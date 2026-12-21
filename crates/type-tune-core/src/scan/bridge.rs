@@ -24,12 +24,14 @@ pub(super) struct VerifiedProject {
     pub sources: BTreeMap<String, String>,
     pub parsed: ParsedProject,
     pub fingerprint: String,
+    pub duplicate_groups: Vec<crate::model::StructuralDuplicateGroup>,
 }
 
 pub(super) fn verify(
     project: &Path,
     include_generated: bool,
     validate: bool,
+    include_duplicates: bool,
 ) -> Result<VerifiedProject> {
     let preparation = Instant::now();
     let project = compiler_bridge::project_path(project)?;
@@ -66,7 +68,8 @@ pub(super) fn verify(
             preparation.elapsed().as_millis()
         );
     }
-    let mut evidence = compiler_bridge::run(&project, include_generated, validate)?;
+    let mut evidence =
+        compiler_bridge::run(&project, include_generated, validate, include_duplicates)?;
     let started = Instant::now();
     let files = evidence.implementation_sources(root, include_generated)?;
     for path in selected {
@@ -190,6 +193,7 @@ pub(super) fn verify(
         parsed,
         sources: sources.into_iter().collect(),
         fingerprint,
+        duplicate_groups: evidence.duplicate_groups,
     })
 }
 

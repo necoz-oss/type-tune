@@ -142,6 +142,7 @@ pub(crate) struct ScanResult {
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) diagnostics: Vec<ScanDiagnostic>,
     pub(crate) analysis_limitations: Vec<AnalysisLimitation>,
+    pub(crate) duplicate_groups: Vec<type_tune_core::model::StructuralDuplicateGroup>,
 }
 
 /// Renders a scan result in the selected CLI output format.
@@ -163,12 +164,35 @@ pub(crate) fn render_scan_result(
                 output.push_str(&format!("  - {}\n", limitation.message));
             }
         }
+        if !result.duplicate_groups.is_empty() {
+            output.push_str("\nStructural duplicate candidates (review only):\n");
+            for group in &result.duplicate_groups {
+                output.push_str(&format!(
+                    "  - {} properties; fingerprint {}\n",
+                    group.property_count, group.fingerprint
+                ));
+                for declaration in &group.declarations {
+                    output.push_str(&format!(
+                        "      {} ({}:{}:{}){}\n",
+                        declaration.name,
+                        declaration.source_path,
+                        declaration.line,
+                        declaration.column,
+                        declaration
+                            .package_name
+                            .as_ref()
+                            .map_or_else(String::new, |name| format!(" [{name}]"))
+                    ));
+                }
+            }
+        }
         return Ok(output);
     }
     serde_json::to_string_pretty(&type_tune_core::model::ScanOutput {
         candidates: result.candidates,
         diagnostics: explain.then_some(result.diagnostics),
         analysis_limitations: result.analysis_limitations,
+        duplicate_groups: result.duplicate_groups,
     })
     .map(|output| format!("{output}\n"))
     .map_err(|error| format!("Could not serialize scan output: {error}"))
@@ -213,5 +237,6 @@ pub(crate) fn scan_candidates(
         candidates,
         diagnostics,
         analysis_limitations: analysis.scan.analysis_limitations,
+        duplicate_groups: analysis.scan.duplicate_groups,
     })
 }
