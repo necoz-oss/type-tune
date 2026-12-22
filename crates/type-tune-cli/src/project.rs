@@ -25,10 +25,12 @@ pub(crate) fn analyze_project(
     include_generated: bool,
     explain: bool,
     mode: type_tune_core::ResolutionMode,
+    include_duplicates: bool,
 ) -> type_tune_core::Result<ProjectAnalysis> {
     use type_tune_core::{ResolutionMode, scan};
     if mode == ResolutionMode::CompilerBridge {
-        let result = scan::scan_with_compiler(project, include_generated, explain)?;
+        let result =
+            scan::scan_with_compiler(project, include_generated, explain, include_duplicates)?;
         return Ok(ProjectAnalysis {
             config: result.config,
             scan: result.project,
@@ -58,6 +60,7 @@ pub(crate) fn analyze_project(
                 analysis_limitations,
                 vue_evidence_fingerprint,
                 duplicate_groups: Vec::new(),
+                duplicate_function_groups: Vec::new(),
             },
             diagnostics,
         )

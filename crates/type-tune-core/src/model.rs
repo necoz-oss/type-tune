@@ -194,6 +194,31 @@ pub struct ScanOutput {
     /// Exact structural duplicate groups reported by an explicitly selected Compiler Bridge scan.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub duplicate_groups: Vec<StructuralDuplicateGroup>,
+    /// Exact supported exported function implementation groups from Compiler Bridge scans.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicate_function_groups: Vec<DuplicateFunctionGroup>,
+}
+
+/// A read-only group of exported functions with the same normalized supported implementation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateFunctionGroup {
+    pub fingerprint: String,
+    pub matching_evidence: String,
+    pub declarations: Vec<DuplicateFunctionDeclaration>,
+}
+
+/// Location of one supported function in a duplicate group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateFunctionDeclaration {
+    pub name: String,
+    pub kind: String,
+    pub source_path: String,
+    pub line: usize,
+    pub column: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_name: Option<String>,
 }
 
 /// A read-only group of exported declarations with the same supported object shape.
@@ -268,6 +293,7 @@ mod tests {
             diagnostics: None,
             analysis_limitations: vec![],
             duplicate_groups: vec![],
+            duplicate_function_groups: vec![],
         };
         let json = serde_json::to_value(&output).expect("serializes");
         assert!(json["candidates"][0].get("countedReferrerCount").is_none());

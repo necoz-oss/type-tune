@@ -56,7 +56,8 @@ pub(crate) fn run_extract() -> ExitCode {
         }
     };
     let include_generated = has_flag(options, "--include-generated");
-    let analysis = match analyze_project(Path::new(project), include_generated, false, mode) {
+    let analysis = match analyze_project(Path::new(project), include_generated, false, mode, false)
+    {
         Ok(analysis) => analysis,
         Err(error) => {
             eprintln!("{error}");

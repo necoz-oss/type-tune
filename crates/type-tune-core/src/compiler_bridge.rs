@@ -76,6 +76,8 @@ pub(crate) struct Evidence {
     peak_rss_ki_b: u64,
     #[serde(default)]
     pub duplicate_groups: Vec<crate::model::StructuralDuplicateGroup>,
+    #[serde(default)]
+    pub duplicate_function_groups: Vec<crate::model::DuplicateFunctionGroup>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -126,6 +128,10 @@ struct Timings {
     graph: u64,
     #[serde(default)]
     duplicate_analysis: u64,
+    #[serde(default)]
+    duplicate_function_analysis: u64,
+    #[serde(default)]
+    duplicate_function_heap_delta_bytes: i64,
 }
 
 pub(crate) fn reject(message: impl std::fmt::Display) -> TypeTuneError {

@@ -243,11 +243,20 @@ function run(request) {
   const duplicateGroups = request.includeDuplicates
     ? structuralDuplicateGroups(ts, program, root, readFile, loaded)
     : [];
+  const duplicateFunctionStarted = performance.now();
+  const duplicateFunctionHeapBefore = process.memoryUsage().heapUsed;
+  const duplicateFunctionGroups = request.includeDuplicates
+    ? duplicateFunctions(ts, program, root, readFile, loaded)
+    : [];
+  const duplicateFunctionAnalysis = request.includeDuplicates ? elapsed(duplicateFunctionStarted) : 0;
+  const duplicateFunctionHeapDeltaBytes = request.includeDuplicates
+    ? process.memoryUsage().heapUsed - duplicateFunctionHeapBefore
+    : 0;
   const duplicateAnalysis = request.includeDuplicates ? elapsed(duplicateStarted) : 0;
   return {
     protocol, status: "complete", compilerVersion: ts.version, mode, sources, edges,
-    metadata: [...inputs].filter(([name]) => identities.get(name).role === "metadata"), duplicateGroups,
-    timings: { startup, compilerLoad, config, program: programMs, graph, duplicateAnalysis },
+    metadata: [...inputs].filter(([name]) => identities.get(name).role === "metadata"), duplicateGroups, duplicateFunctionGroups,
+    timings: { startup, compilerLoad, config, program: programMs, graph, duplicateAnalysis, duplicateFunctionAnalysis, duplicateFunctionHeapDeltaBytes },
     peakRssKiB: process.resourceUsage().maxRSS,
   };
 
@@ -275,6 +284,142 @@ function run(request) {
   }
 }
 
+// Deliberately small grammar: arithmetic/boolean expressions, literals, local const/let,
+// blocks, return and if. Checker symbols give parameters and locals binding identity.
+function duplicateFunctions(ts, program, root, readProjectText, loaded) {
+  const checker = program.getTypeChecker();
+  const buckets = new Map();
+  const packageCache = new Map();
+  const loadedByKey = new Map([...loaded].map(([name, identity]) => [key(name), identity]));
+  let count = 0;
+  function encode(node, bindings, depth, budget) {
+    if (++budget.count > 400 || depth > 32) throw Error("unsupported");
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      if (!symbol || !bindings.has(symbol)) throw Error("external or unresolved reference");
+      return `id:${bindings.get(symbol)}`;
+    }
+    if ([ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral].includes(node.kind)) return `${ts.SyntaxKind[node.kind]}:${node.text}`;
+    if ([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(node.kind)) return ts.SyntaxKind[node.kind];
+    if (ts.isBlock(node)) return `block(${node.statements.map(s => encode(s, bindings, depth + 1, budget)).join(",")})`;
+    if (ts.isReturnStatement(node)) return `return(${node.expression ? encode(node.expression, bindings, depth + 1, budget) : ""})`;
+    if (ts.isVariableStatement(node)) {
+      const list = node.declarationList;
+      if (!(list.flags & ts.NodeFlags.Const) || list.declarations.some(d => !ts.isIdentifier(d.name) || !d.initializer)) throw Error("unsupported local declaration");
+      return `const(${list.declarations.map(d => `${encode(d.name, bindings, depth + 1, budget)}=${encode(d.initializer, bindings, depth + 1, budget)}`).join(",")})`;
+    }
+    if (ts.isIfStatement(node)) return `if(${encode(node.expression, bindings, depth + 1, budget)},${encode(node.thenStatement, bindings, depth + 1, budget)},${node.elseStatement ? encode(node.elseStatement, bindings, depth + 1, budget) : ""})`;
+    if (ts.isExpressionStatement(node)) return `expr(${encode(node.expression, bindings, depth + 1, budget)})`;
+    if (ts.isParenthesizedExpression(node)) return encode(node.expression, bindings, depth + 1, budget);
+    if (ts.isPrefixUnaryExpression(node)) {
+      if (![ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.ExclamationToken, ts.SyntaxKind.TildeToken].includes(node.operator)) throw Error("unsupported unary operator");
+      return `prefix:${node.operator}(${encode(node.operand, bindings, depth + 1, budget)})`;
+    }
+    if (ts.isBinaryExpression(node)) {
+      if (![ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken,
+        ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken, ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken,
+        ts.SyntaxKind.GreaterThanEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.AmpersandAmpersandToken,
+        ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarToken, ts.SyntaxKind.AmpersandToken,
+        ts.SyntaxKind.CaretToken, ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken,
+        ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken].includes(node.operatorToken.kind)) throw Error("unsupported binary operator");
+      return `binary:${node.operatorToken.kind}(${encode(node.left, bindings, depth + 1, budget)},${encode(node.right, bindings, depth + 1, budget)})`;
+    }
+    if (ts.isConditionalExpression(node)) return `conditional(${encode(node.condition, bindings, depth + 1, budget)},${encode(node.whenTrue, bindings, depth + 1, budget)},${encode(node.whenFalse, bindings, depth + 1, budget)})`;
+    throw Error(`unsupported syntax ${ts.SyntaxKind[node.kind]}`);
+  }
+  for (const source of program.getSourceFiles()) {
+    const identity = loadedImplementationSource(root, loaded, loadedByKey, source.fileName);
+    if (!identity || identity.role !== "implementation" || source.isDeclarationFile) continue;
+    for (const node of source.statements) {
+      let fn, name, kind;
+      if (ts.isFunctionDeclaration(node) && node.name && node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) && !node.modifiers.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) { fn = node; name = node.name.text; kind = "functionDeclaration"; }
+      else if (ts.isVariableStatement(node) && node.declarationList.flags & ts.NodeFlags.Const && node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) && node.declarationList.declarations.length === 1) {
+        const d = node.declarationList.declarations[0];
+        if (ts.isIdentifier(d.name) && d.initializer && ts.isArrowFunction(d.initializer)) { fn = d.initializer; name = d.name.text; kind = "arrowFunction"; }
+      }
+      if (!fn || !fn.body || fn.typeParameters?.length || fn.asteriskToken || fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) continue;
+      const symbol = checker.getSymbolAtLocation(ts.isFunctionDeclaration(node) ? node.name : node.declarationList.declarations[0].name);
+      if (symbol?.declarations?.filter(d => ts.isFunctionDeclaration(d)).length > 1) continue;
+      if (fn.parameters.some(p => !ts.isIdentifier(p.name) || p.initializer || p.questionToken || p.dotDotDotToken || !p.type)) continue;
+      try {
+        const bindings = new Map();
+        fn.parameters.forEach((p, i) => {
+          const parameterSymbol = checker.getSymbolAtLocation(p.name);
+          if (!parameterSymbol || bindings.has(parameterSymbol)) throw Error("unresolved or ambiguous parameter binding");
+          bindings.set(parameterSymbol, `p${i}`);
+        });
+        const localDecls = [];
+        function collect(n) { if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) localDecls.push(n); ts.forEachChild(n, collect); }
+        collect(fn.body);
+        if (localDecls.some(d => !d.initializer || !(d.parent.flags & ts.NodeFlags.Const))) continue;
+        localDecls.forEach((d, i) => {
+          const localSymbol = checker.getSymbolAtLocation(d.name);
+          if (!localSymbol || bindings.has(localSymbol)) throw Error("unresolved or ambiguous local binding");
+          bindings.set(localSymbol, `l${i}`);
+        });
+        const parameterTypes = fn.parameters.map(p => checker.getTypeAtLocation(p));
+        const signatureDecl = checker.getSignatureFromDeclaration(fn);
+        const returnType = fn.type ? checker.getTypeFromTypeNode(fn.type) : signatureDecl && checker.getReturnTypeOfSignature(signatureDecl);
+        if (!returnType || [...parameterTypes, returnType].some(t => t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter))) continue;
+        const signature = parameterTypes.map(t => checker.typeToString(t)).join(",") + `)->${checker.typeToString(returnType)}`;
+        const keyText = `${kind}|${signature}|${encode(fn.body, bindings, 0, { count: 0 })}`;
+        if (keyText.length > 12000) continue;
+        const pos = source.getLineAndCharacterOfPosition(node.getStart(source));
+        const declaration = { name, kind, sourcePath: path.relative(root, identity.logical).split(path.sep).join("/"), line: pos.line + 1, column: pos.character + 1, packageName: packageNameForSource(root, identity.logical, readProjectText, packageCache) };
+        const bucket = buckets.get(keyText) ?? [];
+        bucket.push(declaration); buckets.set(keyText, bucket);
+        if (++count > 10000) throw Error("Function duplicate declaration limit exceeded.");
+      } catch { /* unsupported or unresolved: conservatively omit */ }
+    }
+  }
+  return [...buckets].filter(([, ds]) => ds.length > 1).map(([keyText, declarations]) => ({
+    fingerprint: digest(keyText), matchingEvidence: "exact normalized AST and checker-resolved parameter/local bindings, with signature types; supported expression subset only",
+    declarations: declarations.sort((a,b) => compareText(a.sourcePath,b.sourcePath) || a.line-b.line || a.column-b.column || compareText(a.name,b.name)),
+  })).sort((a,b) => compareText(a.fingerprint,b.fingerprint));
+
+}
+
+function packageNameForSource(root, fileName, readProjectText, packageCache) {
+  let directory = path.dirname(fileName);
+  const visited = [];
+  while (withinRoot(root, directory)) {
+    const cacheKey = key(absolute(directory));
+    if (packageCache.has(cacheKey)) return packageCache.get(cacheKey);
+    visited.push(directory);
+    const manifest = path.join(directory, "package.json");
+    try {
+      let text;
+      try {
+        const canonical = absolute(fs.realpathSync.native(manifest));
+        text = withinRoot(root, canonical) && key(canonical) === key(absolute(manifest)) ? readProjectText(manifest) : undefined;
+      } catch (error) {
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      }
+      if (text !== undefined) {
+        const name = JSON.parse(text).name ?? null;
+        for (const dir of visited) packageCache.set(key(absolute(dir)), name);
+        return name;
+      }
+    } catch (error) { throw Error(`Cannot inspect package boundary ${manifest}: ${error.message}`); }
+    if (key(absolute(directory)) === key(root)) break;
+    directory = path.dirname(directory);
+  }
+  for (const dir of visited) packageCache.set(key(absolute(dir)), null);
+  return null;
+}
+
+function withinRoot(root, fileName) {
+  const relative = path.relative(root, absolute(fileName));
+  return relative === "" || (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== "..");
+}
+
+function loadedImplementationSource(root, loaded, loadedByKey, fileName) {
+  const logical = absolute(fileName);
+  const identity = loaded.get(logical) ?? loadedByKey.get(key(logical));
+  return identity?.role === "implementation" && withinRoot(root, identity.logical) ? identity : undefined;
+}
+
 function structuralDuplicateGroups(ts, program, root, readProjectText, loaded) {
   const checker = program.getTypeChecker();
   const options = program.getCompilerOptions();
@@ -283,7 +428,7 @@ function structuralDuplicateGroups(ts, program, root, readProjectText, loaded) {
   const loadedByKey = new Map([...loaded].map(([name, identity]) => [key(name), identity]));
   let exportedTypeCount = 0;
   for (const source of program.getSourceFiles()) {
-    const identity = loadedSource(source.fileName);
+    const identity = loadedImplementationSource(root, loaded, loadedByKey, source.fileName);
     if (source.isDeclarationFile || !identity || identity.role !== "implementation") continue;
     for (const node of source.statements) {
       if ((!ts.isTypeAliasDeclaration(node) && !ts.isInterfaceDeclaration(node)) ||
@@ -305,62 +450,12 @@ function structuralDuplicateGroups(ts, program, root, readProjectText, loaded) {
         sourcePath,
         line: position.line + 1,
         column: position.character + 1,
-        packageName: packageName(identity.logical),
+        packageName: packageNameForSource(root, identity.logical, readProjectText, packageCache),
       };
       const entry = buckets.get(shape.key) ?? { shape: shape.json, declarations: [] };
       entry.declarations.push(declaration);
       buckets.set(shape.key, entry);
     }
-  }
-  function packageName(fileName) {
-    let directory = path.dirname(fileName);
-    const visited = [];
-    while (isWithinRoot(directory)) {
-      const directoryKey = key(absolute(directory));
-      if (packageCache.has(directoryKey)) return packageCache.get(directoryKey);
-      visited.push(directory);
-      const manifest = path.join(directory, "package.json");
-      try {
-        let text;
-        try {
-          const canonical = absolute(fs.realpathSync.native(manifest));
-          if (!isWithinRoot(canonical) || key(canonical) !== key(absolute(manifest))) {
-            text = undefined;
-          } else {
-            text = readProjectText(manifest);
-          }
-        } catch (error) {
-          if (error.code === "ENOENT" || error.code === "ENOTDIR") text = undefined;
-          else throw error;
-        }
-        if (text !== undefined) {
-          const name = JSON.parse(text).name ?? null;
-          for (const visitedDirectory of visited) {
-            packageCache.set(key(absolute(visitedDirectory)), name);
-          }
-          return name;
-        }
-      } catch (error) {
-        throw Error(`Cannot inspect package boundary ${manifest}: ${error.message}`);
-      }
-      if (key(absolute(directory)) === key(root)) break;
-      directory = path.dirname(directory);
-    }
-    for (const visitedDirectory of visited) packageCache.set(key(absolute(visitedDirectory)), null);
-    return null;
-  }
-  function loadedSource(fileName) {
-    const logical = absolute(fileName);
-    const identity = loaded.get(logical) ?? loadedByKey.get(key(logical));
-    if (!identity || !isWithinRoot(identity.logical)) return undefined;
-    return identity;
-  }
-  function isWithinRoot(fileName) {
-    const relative = path.relative(root, absolute(fileName));
-    if (relative === "") return true;
-    if (path.isAbsolute(relative)) return false;
-    const first = relative.split(path.sep)[0];
-    return first !== "..";
   }
   return [...buckets.entries()]
     .filter(([, value]) => value.declarations.length > 1)
