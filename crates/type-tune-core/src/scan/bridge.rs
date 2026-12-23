@@ -25,6 +25,7 @@ pub(super) struct VerifiedProject {
     pub parsed: ParsedProject,
     pub fingerprint: String,
     pub duplicate_groups: Vec<crate::model::StructuralDuplicateGroup>,
+    pub duplicate_function_groups: Vec<crate::model::DuplicateFunctionGroup>,
 }
 
 pub(super) fn verify(
@@ -194,6 +195,7 @@ pub(super) fn verify(
         sources: sources.into_iter().collect(),
         fingerprint,
         duplicate_groups: evidence.duplicate_groups,
+        duplicate_function_groups: evidence.duplicate_function_groups,
     })
 }
 

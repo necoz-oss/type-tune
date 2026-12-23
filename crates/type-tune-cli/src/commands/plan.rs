@@ -40,6 +40,7 @@ pub(crate) fn scan_plan_candidates(
         options.include_generated,
         false,
         options.resolution_mode,
+        false,
     )?;
     let config = analysis.config;
     let vue_evidence_fingerprint = analysis.scan.vue_evidence_fingerprint.clone();

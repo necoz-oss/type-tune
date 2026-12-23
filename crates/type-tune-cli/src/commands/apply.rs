@@ -119,7 +119,7 @@ pub(crate) fn run_apply() -> ExitCode {
     }
     let project_path = Path::new(&plan.project_path);
     let include_generated = plan.options.include_generated;
-    let analysis = match analyze_project(project_path, include_generated, false, mode) {
+    let analysis = match analyze_project(project_path, include_generated, false, mode, false) {
         Ok(analysis) => analysis,
         Err(error) => {
             eprintln!("{error}");

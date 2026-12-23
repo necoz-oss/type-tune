@@ -398,6 +398,138 @@ export type NominalAliasB = NominalB;
 
 #[test]
 #[ignore = "requires TypeScript 6.0"]
+fn reports_only_exact_supported_function_duplicates_and_preserves_sources() {
+    let fixture = Fixture::new(Some("60"));
+    fixture.write("src/one/package.json", r#"{"name":"@fixture/one"}"#);
+    fixture.write("src/two/package.json", r#"{"name":"@fixture/two"}"#);
+    fixture.write("src/one/a.ts", "export function double(value: number): number { const result = value * 2; return result; }\n");
+    fixture.write("src/two/b.ts", "// formatting and names differ\nexport function scale(input: number): number { const answer=input*2; return answer; }\n");
+    fixture.write(
+        "src/two/arrow.ts",
+        "export const arrow = (n: number): number => n * 2;\n",
+    );
+    fixture.write(
+        "src/one/arrow-copy.ts",
+        "export const arrowCopy = (amount: number): number => amount * 2;\n",
+    );
+    fixture.write(
+        "src/one/payload.ts",
+        // Same checker display name, different module-scoped interface symbols.
+        "export interface Payload { left: string }\nexport function echoLeft(value: Payload): Payload { return value; }\n",
+    );
+    fixture.write(
+        "src/two/payload.ts",
+        "export interface Payload { right: string }\nexport function echoRight(value: Payload): Payload { return value; }\n",
+    );
+    fixture.write("src/negative.ts", r#"
+export function addOne(value: number): number { return value + 1; }
+export function addTwo(other: number): number { return other + 2; }
+export function divide(value: number): number { return value / 2; }
+export function positiveZero(value: number): number { return value * 0; }
+export function negativeZero(value: number): number { return value * -0; }
+export function unaryPlus(value: number): number { return +value; }
+export function unaryIdentity(value: number): number { return value; }
+export function grouped(first: number, second: number): number { return (first + second) * 2; }
+export function differentlyGrouped(first: number, second: number): number { return first + (second * 2); }
+export function typed(value: string): string { return value; }
+export function typedNumber(value: number): number { return value + 0; }
+let external = 2;
+export function captured(value: number): number { return value * external; }
+export function unresolved(value: number): number { return value * missingFactor; }
+export function called(value: number): number { return Math.abs(value); }
+export async function asyncDouble(value: number): Promise<number> { return value * 2; }
+export function* generated(value: number) { yield value * 2; }
+export function generic<T extends number>(value: T): T { return value; }
+export function overloaded(value: number): number;
+export function overloaded(value: number): number { return value; }
+export function mutating(value: { n: number }): number { return value.n++; }
+export function subtract(first: number, second: number): number { return first - second; }
+export function reversed(second: number, first: number): number { return first - second; }
+export function optional(value: number, extra?: number): number { return value * 2; }
+export function defaulted(value: number = 1): number { return value * 2; }
+export function rest(...values: number[]): number { return values.length; }
+export function shadowed(value: number, flag: boolean): number { if (flag) { const value2 = value * 2; return value2; } return value; }
+export function bindingSource(value: number, flag: number): number { if (flag) { const result = value * 2; return result; } return value; }
+export function shadowIdentity(input: number, value: number): number { if (value) { const answer = value * 2; return answer; } return input; }
+"#);
+    fixture.write(
+        "src/generated/hidden.generated.ts",
+        "export function hidden(value: number): number { return value * 2; }\n",
+    );
+    let before = snapshot(fixture.path());
+    let output = success(fixture.bridge(&["scan", "--format", "json"]));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let groups = json["duplicateFunctionGroups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2, "{json:#}");
+    assert!(!groups.iter().any(|group| {
+        group["declarations"]
+            .as_array()
+            .is_some_and(|declarations| {
+                declarations.iter().any(|declaration| {
+                    declaration["name"] == "echoLeft" || declaration["name"] == "echoRight"
+                })
+            })
+    }));
+    let function_group = groups
+        .iter()
+        .find(|g| g["declarations"][0]["kind"] == "functionDeclaration")
+        .unwrap();
+    let declarations = function_group["declarations"].as_array().unwrap();
+    assert_eq!(declarations.len(), 2);
+    assert_eq!(declarations[0]["packageName"], "@fixture/one");
+    assert_eq!(declarations[1]["packageName"], "@fixture/two");
+    let arrow_group = groups
+        .iter()
+        .find(|g| g["declarations"][0]["kind"] == "arrowFunction")
+        .unwrap();
+    assert_eq!(arrow_group["declarations"].as_array().unwrap().len(), 2);
+    assert_eq!(json["duplicateGroups"].as_array().unwrap().len(), 1);
+    let second: Value =
+        serde_json::from_slice(&success(fixture.bridge(&["scan", "--format", "json"])).stdout)
+            .unwrap();
+    assert_eq!(json, second);
+    assert_eq!(snapshot(fixture.path()), before);
+}
+
+#[test]
+#[ignore = "requires TypeScript 6.0"]
+fn apply_graph_validation_skips_duplicate_extraction() {
+    let fixture = Fixture::new(Some("60"));
+    fixture.plan(true);
+    let mut command = bridge_command(&fixture, &APPLY);
+    command.env("TYPE_TUNE_BRIDGE_TIMINGS", "1");
+    let output = success(command.output().unwrap());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("\"duplicateAnalysis\":0"), "{stderr}");
+    assert!(
+        stderr.contains("\"duplicateFunctionAnalysis\":0"),
+        "{stderr}"
+    );
+}
+
+#[test]
+#[ignore = "manual Compiler Bridge duplicate-function performance measurement"]
+fn measure_duplicate_function_analysis_on_representative_fixture() {
+    let fixture = Fixture::new(Some("60"));
+    let mut source = String::new();
+    for index in 0..250 {
+        source.push_str(&format!("export function first{index}(value: number): number {{ const result = value * 2 + {index}; return result; }}\n"));
+        source.push_str(&format!("export function second{index}(input: number): number {{ const answer=input*2+{index}; return answer; }}\n"));
+    }
+    fixture.write("src/representative.ts", source);
+    let mut command = fixture.command(&["scan", "--format", "json"]);
+    command.args(BRIDGE).env("TYPE_TUNE_BRIDGE_TIMINGS", "1");
+    let output = success(command.output().unwrap());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        json["duplicateFunctionGroups"].as_array().unwrap().len(),
+        250
+    );
+    eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+#[ignore = "requires TypeScript 6.0"]
 fn projects_without_supported_duplicates_keep_duplicate_groups_empty() {
     let fixture = Fixture::new(Some("60"));
     fixture.config(
@@ -421,12 +553,12 @@ fn projects_without_supported_duplicates_keep_duplicate_groups_empty() {
 fn duplicate_groups_follow_generated_file_selection() {
     let fixture = Fixture::new(Some("60"));
     fixture.config("ESNext", "bundler", json!({}));
-    fixture.write("src/model.ts", "export interface User { name: string }\n");
+    fixture.write("src/model.ts", "export interface User { name: string }\nexport function visible(value: number): number { return value * 2; }\n");
     fixture.write("src/a.ts", "export type First = { id: string };\n");
     fixture.write("src/b.ts", "export type Second = { id: number };\n");
     fixture.write(
         "generated/Generated.ts",
-        "export interface Generated { id: string }\n",
+        "export interface Generated { id: string }\nexport function generated(value: number): number { return value * 2; }\n",
     );
     fixture.write_json(
         "tsconfig.json",
@@ -436,6 +568,7 @@ fn duplicate_groups_follow_generated_file_selection() {
     let default = success(fixture.bridge(&["scan", "--format", "json"]));
     let default: Value = serde_json::from_slice(&default.stdout).unwrap();
     assert!(default.get("duplicateGroups").is_none());
+    assert!(default.get("duplicateFunctionGroups").is_none());
     let included = success(fixture.bridge(&["scan", "--format", "json", "--include-generated"]));
     let included: Value = serde_json::from_slice(&included.stdout).unwrap();
     let declarations = included["duplicateGroups"][0]["declarations"]
@@ -444,6 +577,20 @@ fn duplicate_groups_follow_generated_file_selection() {
     assert_eq!(declarations.len(), 2);
     assert!(
         declarations
+            .iter()
+            .any(|entry| entry["sourcePath"] == "generated/Generated.ts")
+    );
+    assert_eq!(
+        included["duplicateFunctionGroups"][0]["declarations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        included["duplicateFunctionGroups"][0]["declarations"]
+            .as_array()
+            .unwrap()
             .iter()
             .any(|entry| entry["sourcePath"] == "generated/Generated.ts")
     );

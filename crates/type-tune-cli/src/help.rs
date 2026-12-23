@@ -10,7 +10,7 @@ pub(crate) fn print_help() {
 
 /// Returns scan command usage.
 pub(crate) fn scan_help() -> &'static str {
-    "Usage: type-tune scan --project <tsconfig> [options]\n\nOptions:\n  --resolution-mode <native|compiler-bridge>  (default: native)\n  --format <text|json>\n  --min-referrers <number>\n  --referrer-count-exclude <globs>\n  --placement-style <collocation|repo-types>\n  --include <type,interface>\n  --ignore-file <path>\n  --include-existing-types\n  --include-generated\n  --verbose\n  --explain\n\nCompiler Bridge scan also reports exact supported structural duplicate type candidates."
+    "Usage: type-tune scan --project <tsconfig> [options]\n\nOptions:\n  --resolution-mode <native|compiler-bridge>  (default: native)\n  --format <text|json>\n  --min-referrers <number>\n  --referrer-count-exclude <globs>\n  --placement-style <collocation|repo-types>\n  --include <type,interface>\n  --ignore-file <path>\n  --include-existing-types\n  --include-generated\n  --verbose\n  --explain\n\nCompiler Bridge scan also reports exact supported structural duplicate type and function candidates."
 }
 
 /// Prints scan command usage.

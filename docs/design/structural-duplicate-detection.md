@@ -1,5 +1,8 @@
 # Structural duplicate type candidates
 
+See [duplicate function candidates](duplicate-function-detection.md) for the separate runtime
+implementation comparison added by Issue #60.
+
 Structural duplicate detection is read-only and runs only with the explicit Compiler Bridge mode:
 
 ```sh

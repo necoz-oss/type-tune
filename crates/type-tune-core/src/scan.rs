@@ -124,6 +124,7 @@ pub fn scan_tsconfig_project(tsconfig_path: &Path, include_generated: bool) -> R
         analysis_limitations: limitations,
         vue_evidence_fingerprint,
         duplicate_groups: Vec::new(),
+        duplicate_function_groups: Vec::new(),
     })
 }
 
@@ -138,6 +139,7 @@ pub struct ProjectScan {
     pub vue_evidence_fingerprint: Option<String>,
     /// Structural duplicate groups. Populated only by an explicitly selected Compiler Bridge scan.
     pub duplicate_groups: Vec<crate::model::StructuralDuplicateGroup>,
+    pub duplicate_function_groups: Vec<crate::model::DuplicateFunctionGroup>,
 }
 
 /// Loads a tsconfig for explain output, retaining candidates with unsupported dependencies.
@@ -249,8 +251,9 @@ pub fn scan_with_compiler(
     project: &Path,
     include_generated: bool,
     explain: bool,
+    include_duplicates: bool,
 ) -> Result<CompilerProjectScan> {
-    let verified = bridge::verify(project, include_generated, false, true)?;
+    let verified = bridge::verify(project, include_generated, false, include_duplicates)?;
     let config = verified.config;
     let diagnostics = if explain {
         unsupported_dependency_diagnostics(&writable_sources(&verified.parsed.analyzed))
@@ -276,6 +279,7 @@ pub fn scan_with_compiler(
             analysis_limitations: Vec::new(),
             vue_evidence_fingerprint: None,
             duplicate_groups: verified.duplicate_groups,
+            duplicate_function_groups: verified.duplicate_function_groups,
         },
         diagnostics,
         sources: verified.sources,
