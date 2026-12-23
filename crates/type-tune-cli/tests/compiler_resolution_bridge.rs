@@ -412,12 +412,27 @@ fn reports_only_exact_supported_function_duplicates_and_preserves_sources() {
         "src/one/arrow-copy.ts",
         "export const arrowCopy = (amount: number): number => amount * 2;\n",
     );
+    fixture.write(
+        "src/one/payload.ts",
+        // Same checker display name, different module-scoped interface symbols.
+        "export interface Payload { left: string }\nexport function echoLeft(value: Payload): Payload { return value; }\n",
+    );
+    fixture.write(
+        "src/two/payload.ts",
+        "export interface Payload { right: string }\nexport function echoRight(value: Payload): Payload { return value; }\n",
+    );
     fixture.write("src/negative.ts", r#"
 export function addOne(value: number): number { return value + 1; }
 export function addTwo(other: number): number { return other + 2; }
 export function divide(value: number): number { return value / 2; }
+export function positiveZero(value: number): number { return value * 0; }
+export function negativeZero(value: number): number { return value * -0; }
+export function unaryPlus(value: number): number { return +value; }
+export function unaryIdentity(value: number): number { return value; }
+export function grouped(first: number, second: number): number { return (first + second) * 2; }
+export function differentlyGrouped(first: number, second: number): number { return first + (second * 2); }
 export function typed(value: string): string { return value; }
-export function typedNumber(value: number): number { return value; }
+export function typedNumber(value: number): number { return value + 0; }
 let external = 2;
 export function captured(value: number): number { return value * external; }
 export function unresolved(value: number): number { return value * missingFactor; }
@@ -446,6 +461,15 @@ export function shadowIdentity(input: number, value: number): number { if (value
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     let groups = json["duplicateFunctionGroups"].as_array().unwrap();
     assert_eq!(groups.len(), 2, "{json:#}");
+    assert!(!groups.iter().any(|group| {
+        group["declarations"]
+            .as_array()
+            .is_some_and(|declarations| {
+                declarations.iter().any(|declaration| {
+                    declaration["name"] == "echoLeft" || declaration["name"] == "echoRight"
+                })
+            })
+    }));
     let function_group = groups
         .iter()
         .find(|g| g["declarations"][0]["kind"] == "functionDeclaration")

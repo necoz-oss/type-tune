@@ -286,17 +286,57 @@ function run(request) {
 
 // Deliberately small grammar: arithmetic/boolean expressions, literals, local const/let,
 // blocks, return and if. Checker symbols give parameters and locals binding identity.
+class UnsupportedFunction extends Error {}
+
 function duplicateFunctions(ts, program, root, readProjectText, loaded) {
   const checker = program.getTypeChecker();
   const buckets = new Map();
   const packageCache = new Map();
   const loadedByKey = new Map([...loaded].map(([name, identity]) => [key(name), identity]));
   let count = 0;
+  function signatureTypeIdentity(type, budget, active = new Set(), depth = 0) {
+    if (++budget.count > 64 || depth > 12) throw new UnsupportedFunction("signature type identity exceeds its bound");
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter | ts.TypeFlags.Intersection)) {
+      throw new UnsupportedFunction("ambiguous signature type");
+    }
+    if (type.flags & ts.TypeFlags.StringLiteral) return `string-literal:${JSON.stringify(type.value)}`;
+    if (type.flags & ts.TypeFlags.NumberLiteral) return `number-literal:${String(type.value)}`;
+    if (type.flags & ts.TypeFlags.BooleanLiteral) return `boolean-literal:${type.intrinsicName}`;
+    for (const [flag, name] of [
+      [ts.TypeFlags.String, "string"], [ts.TypeFlags.Number, "number"], [ts.TypeFlags.Boolean, "boolean"],
+      [ts.TypeFlags.BigInt, "bigint"], [ts.TypeFlags.ESSymbol, "symbol"], [ts.TypeFlags.Void, "void"],
+      [ts.TypeFlags.Undefined, "undefined"], [ts.TypeFlags.Null, "null"],
+    ]) if (type.flags & flag) return name;
+    if (type.flags & ts.TypeFlags.Union) {
+      const members = type.types.map(member => signatureTypeIdentity(member, budget, active, depth + 1)).sort(compareText);
+      return `union:${JSON.stringify(members)}`;
+    }
+    if (!(type.flags & ts.TypeFlags.Object) || active.has(type)) throw new UnsupportedFunction("unsupported signature type shape");
+    const symbol = type.aliasSymbol ?? type.getSymbol?.();
+    if (!symbol || !symbol.declarations?.length || symbol.declarations.length > 32 || String(symbol.escapedName).length > 256) {
+      throw new UnsupportedFunction("signature type has no bounded stable declaration identity");
+    }
+    const origins = symbol.declarations.map(declaration => {
+      const source = declaration.getSourceFile();
+      const logical = absolute(source.fileName);
+      const identity = loaded.get(logical) ?? loadedByKey.get(key(logical));
+      if (!identity || !withinRoot(root, identity.logical)) throw new UnsupportedFunction("signature type declaration is outside the authorized project boundary");
+      const sourcePath = path.relative(root, identity.logical).split(path.sep).join("/");
+      if (sourcePath.length > 2048) throw new UnsupportedFunction("signature type source identity is too long");
+      return `${sourcePath}#${ts.SyntaxKind[declaration.kind]}#${declaration.getStart(source)}`;
+    }).sort(compareText);
+    const nextActive = new Set(active);
+    nextActive.add(type);
+    const typeArguments = type.aliasTypeArguments ??
+      ((type.objectFlags & ts.ObjectFlags.Reference) ? checker.getTypeArguments(type) : []);
+    const args = typeArguments.map(argument => signatureTypeIdentity(argument, budget, nextActive, depth + 1));
+    return `symbol:${String(symbol.escapedName)}:${JSON.stringify(origins)}<${args.join(",")}>`;
+  }
   function encode(node, bindings, depth, budget) {
-    if (++budget.count > 400 || depth > 32) throw Error("unsupported");
+    if (++budget.count > 400 || depth > 32) throw new UnsupportedFunction("AST traversal exceeds its bound");
     if (ts.isIdentifier(node)) {
       const symbol = checker.getSymbolAtLocation(node);
-      if (!symbol || !bindings.has(symbol)) throw Error("external or unresolved reference");
+      if (!symbol || !bindings.has(symbol)) throw new UnsupportedFunction("external or unresolved reference");
       return `id:${bindings.get(symbol)}`;
     }
     if ([ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral].includes(node.kind)) return `${ts.SyntaxKind[node.kind]}:${node.text}`;
@@ -305,14 +345,14 @@ function duplicateFunctions(ts, program, root, readProjectText, loaded) {
     if (ts.isReturnStatement(node)) return `return(${node.expression ? encode(node.expression, bindings, depth + 1, budget) : ""})`;
     if (ts.isVariableStatement(node)) {
       const list = node.declarationList;
-      if (!(list.flags & ts.NodeFlags.Const) || list.declarations.some(d => !ts.isIdentifier(d.name) || !d.initializer)) throw Error("unsupported local declaration");
+      if (!(list.flags & ts.NodeFlags.Const) || list.declarations.some(d => !ts.isIdentifier(d.name) || !d.initializer)) throw new UnsupportedFunction("unsupported local declaration");
       return `const(${list.declarations.map(d => `${encode(d.name, bindings, depth + 1, budget)}=${encode(d.initializer, bindings, depth + 1, budget)}`).join(",")})`;
     }
     if (ts.isIfStatement(node)) return `if(${encode(node.expression, bindings, depth + 1, budget)},${encode(node.thenStatement, bindings, depth + 1, budget)},${node.elseStatement ? encode(node.elseStatement, bindings, depth + 1, budget) : ""})`;
     if (ts.isExpressionStatement(node)) return `expr(${encode(node.expression, bindings, depth + 1, budget)})`;
     if (ts.isParenthesizedExpression(node)) return encode(node.expression, bindings, depth + 1, budget);
     if (ts.isPrefixUnaryExpression(node)) {
-      if (![ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.ExclamationToken, ts.SyntaxKind.TildeToken].includes(node.operator)) throw Error("unsupported unary operator");
+      if (![ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.ExclamationToken, ts.SyntaxKind.TildeToken].includes(node.operator)) throw new UnsupportedFunction("unsupported unary operator");
       return `prefix:${node.operator}(${encode(node.operand, bindings, depth + 1, budget)})`;
     }
     if (ts.isBinaryExpression(node)) {
@@ -322,11 +362,11 @@ function duplicateFunctions(ts, program, root, readProjectText, loaded) {
         ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.AmpersandAmpersandToken,
         ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarToken, ts.SyntaxKind.AmpersandToken,
         ts.SyntaxKind.CaretToken, ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken,
-        ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken].includes(node.operatorToken.kind)) throw Error("unsupported binary operator");
+        ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken].includes(node.operatorToken.kind)) throw new UnsupportedFunction("unsupported binary operator");
       return `binary:${node.operatorToken.kind}(${encode(node.left, bindings, depth + 1, budget)},${encode(node.right, bindings, depth + 1, budget)})`;
     }
     if (ts.isConditionalExpression(node)) return `conditional(${encode(node.condition, bindings, depth + 1, budget)},${encode(node.whenTrue, bindings, depth + 1, budget)},${encode(node.whenFalse, bindings, depth + 1, budget)})`;
-    throw Error(`unsupported syntax ${ts.SyntaxKind[node.kind]}`);
+    throw new UnsupportedFunction(`unsupported syntax ${ts.SyntaxKind[node.kind]}`);
   }
   for (const source of program.getSourceFiles()) {
     const identity = loadedImplementationSource(root, loaded, loadedByKey, source.fileName);
@@ -346,7 +386,7 @@ function duplicateFunctions(ts, program, root, readProjectText, loaded) {
         const bindings = new Map();
         fn.parameters.forEach((p, i) => {
           const parameterSymbol = checker.getSymbolAtLocation(p.name);
-          if (!parameterSymbol || bindings.has(parameterSymbol)) throw Error("unresolved or ambiguous parameter binding");
+          if (!parameterSymbol || bindings.has(parameterSymbol)) throw new UnsupportedFunction("unresolved or ambiguous parameter binding");
           bindings.set(parameterSymbol, `p${i}`);
         });
         const localDecls = [];
@@ -355,14 +395,15 @@ function duplicateFunctions(ts, program, root, readProjectText, loaded) {
         if (localDecls.some(d => !d.initializer || !(d.parent.flags & ts.NodeFlags.Const))) continue;
         localDecls.forEach((d, i) => {
           const localSymbol = checker.getSymbolAtLocation(d.name);
-          if (!localSymbol || bindings.has(localSymbol)) throw Error("unresolved or ambiguous local binding");
+          if (!localSymbol || bindings.has(localSymbol)) throw new UnsupportedFunction("unresolved or ambiguous local binding");
           bindings.set(localSymbol, `l${i}`);
         });
         const parameterTypes = fn.parameters.map(p => checker.getTypeAtLocation(p));
         const signatureDecl = checker.getSignatureFromDeclaration(fn);
         const returnType = fn.type ? checker.getTypeFromTypeNode(fn.type) : signatureDecl && checker.getReturnTypeOfSignature(signatureDecl);
         if (!returnType || [...parameterTypes, returnType].some(t => t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter))) continue;
-        const signature = parameterTypes.map(t => checker.typeToString(t)).join(",") + `)->${checker.typeToString(returnType)}`;
+        const typeBudget = { count: 0, depth: 0 };
+        const signature = parameterTypes.map(t => signatureTypeIdentity(t, typeBudget)).join(",") + `)->${signatureTypeIdentity(returnType, typeBudget)}`;
         const keyText = `${kind}|${signature}|${encode(fn.body, bindings, 0, { count: 0 })}`;
         if (keyText.length > 12000) continue;
         const pos = source.getLineAndCharacterOfPosition(node.getStart(source));
@@ -370,11 +411,14 @@ function duplicateFunctions(ts, program, root, readProjectText, loaded) {
         const bucket = buckets.get(keyText) ?? [];
         bucket.push(declaration); buckets.set(keyText, bucket);
         if (++count > 10000) throw Error("Function duplicate declaration limit exceeded.");
-      } catch { /* unsupported or unresolved: conservatively omit */ }
+      } catch (error) {
+        if (error instanceof UnsupportedFunction) continue;
+        throw error;
+      }
     }
   }
   return [...buckets].filter(([, ds]) => ds.length > 1).map(([keyText, declarations]) => ({
-    fingerprint: digest(keyText), matchingEvidence: "exact normalized AST and checker-resolved parameter/local bindings, with signature types; supported expression subset only",
+    fingerprint: digest(keyText), matchingEvidence: "exact normalized AST and checker-resolved parameter/local bindings and signature type declaration identities; supported expression subset only",
     declarations: declarations.sort((a,b) => compareText(a.sourcePath,b.sourcePath) || a.line-b.line || a.column-b.column || compareText(a.name,b.name)),
   })).sort((a,b) => compareText(a.fingerprint,b.fingerprint));
 

@@ -26,13 +26,26 @@ assignments, mutation, `this`, `arguments`, closures, external references, and a
 nodes are omitted. The node traversal is limited to 400 nodes and 32 levels; normalized keys are
 limited to 12,000 characters.
 
+Expected unsupported syntax is represented by a dedicated rejection path and omitted. Unexpected
+checker or implementation errors propagate to the existing Compiler Bridge failure handling instead
+of being silently swallowed.
+
 ## Normalization and limits
 
 The TypeScript checker supplies symbol identities for parameters and local declarations. Those
 bindings are renamed by parameter position and local declaration order, while AST node kinds preserve
-operator choice, operand order, statement order, and control flow. Checker-rendered parameter and
-return types are included. Numeric, string, boolean, null, and no-substitution template literal values
-are retained. Formatting and comments do not enter the key.
+operator choice, operand order, statement order, and control flow. Signature types are not compared
+by display text: primitive and literal types use bounded flag identities, unions use sorted member
+identities, and named types use their authorized declaration source and position plus bounded type
+arguments. Types without a stable authorized declaration, cyclic type-argument identities, and
+ambiguous signatures are excluded.
+This prevents unrelated same-named interfaces in different modules from sharing a fingerprint.
+Numeric, string, boolean, null, and no-substitution template literal values are retained. Formatting
+and comments do not enter the key.
+
+The regression fixture uses two module-scoped `Payload` interfaces with different properties.
+The former `typeToString()` key rendered both signature types as `Payload` and reported
+`echoLeft` and `echoRight` together; the declaration-identity key excludes that pair.
 
 Function declaration and arrow function kinds have separate fingerprints because their call and
 lexical `this` behavior differs. TypeScript compiler options are applied through the same existing
@@ -80,7 +93,7 @@ around the pass, not a peak-memory measurement; process peak RSS is reported sep
 ## Measurement
 
 On the local Linux fixture with 500 exported functions (250 exact pairs), TypeScript 6.0.3 reported
-75 ms for function grouping and a 14,486,216 byte retained heap delta. The whole Node process peak
-RSS was 228,156 KiB and included the TypeScript program, graph scan, and structural type analysis.
+47 ms for function grouping and a 9,954,992 byte retained heap delta. The whole Node process peak
+RSS was 229,604 KiB and included the TypeScript program, graph scan, and structural type analysis.
 These are one-run measurements, not a performance guarantee; the fingerprint pass uses a bounded
 single traversal and hash buckets rather than pairwise comparisons.
