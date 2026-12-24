@@ -2,6 +2,7 @@
 
 use std::{path::Path, process::ExitCode};
 
+use super::cycle_validation::validate_cycle_overlay;
 use crate::{
     commit::{RewriteValidation, commit_and_validate, report_commit_failure},
     help::print_extract_help,
@@ -161,6 +162,10 @@ pub(crate) fn run_extract() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(error) = validate_cycle_overlay(&config, &sources, &changes) {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
     if mode == type_tune_core::ResolutionMode::CompilerBridge
         && let Err(error) = type_tune_core::scan::validate_compiler_targets(
             &config.project_root,

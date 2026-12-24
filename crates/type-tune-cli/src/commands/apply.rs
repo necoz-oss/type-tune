@@ -12,6 +12,7 @@ use type_tune_core::{
     source::is_vue_sfc_path,
 };
 
+use super::cycle_validation::validate_cycle_overlay;
 use crate::{
     commit::{RewriteValidation, commit_and_validate, report_commit_failure},
     help::print_apply_help,
@@ -265,6 +266,10 @@ pub(crate) fn run_apply() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(error) = validate_cycle_overlay(&config, &rewrite_sources, &changes) {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
     if mode == ResolutionMode::CompilerBridge
         && let Err(error) = type_tune_core::scan::validate_compiler_targets(
             &config.project_root,

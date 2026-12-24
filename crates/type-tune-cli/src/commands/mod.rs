@@ -1,6 +1,7 @@
 //! Command module registry and shared tests.
 
 mod apply;
+mod cycle_validation;
 mod extract;
 mod plan;
 mod scan;
