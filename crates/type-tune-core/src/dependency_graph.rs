@@ -273,4 +273,32 @@ mod tests {
         assert!(changes.introduced[0].added_edge_within_existing);
         assert_eq!(changes.introduced[0].new_edges, vec![edge("a", "a")]);
     }
+
+    #[test]
+    #[ignore = "manual dependency graph comparison performance measurement"]
+    fn measures_large_graph_comparison() {
+        use std::time::Instant;
+
+        let count = 1_000;
+        let before = (0..count - 1)
+            .map(|index| {
+                edge(
+                    &format!("src/{index:04}.ts"),
+                    &format!("src/{:04}.ts", index + 1),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut after = before.clone();
+        after.push(edge("src/0999.ts", "src/0000.ts"));
+        let started = Instant::now();
+        let changes = compare_cycles(&before, &after);
+        let elapsed = started.elapsed();
+        assert_eq!(changes.introduced.len(), 1);
+        println!(
+            "cycle comparison: {count} modules, {} before edges, {} after edges, {:.3} ms",
+            before.len(),
+            after.len(),
+            elapsed.as_secs_f64() * 1_000.0
+        );
+    }
 }

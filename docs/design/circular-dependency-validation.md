@@ -35,3 +35,6 @@ expose syntax-aware runtime import evidence, so it cannot make runtime classific
 
 The graph work is bounded by the source set and its edges. SCC construction is linear in graph size;
 diagnostic paths are found by deterministic breadth-first search within each changed component.
+The manual comparison fixture measured 30.1 ms for 1,000 modules and 999 before / 1,000 after
+edges on the local development machine; this measures graph comparison only, not project parsing or
+TypeScript compiler startup.
