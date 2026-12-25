@@ -81,7 +81,13 @@ fn collect_edges(
                 .or_insert(DependencyKind::TypeOnly);
         }
         for export in &parsed.re_exports {
-            let kind = if export.is_type_wildcard || export.is_inline_type_only {
+            let statement_is_type_only = source
+                .get(export.statement_start..)
+                .is_some_and(|text| text.trim_start().starts_with("export type "));
+            let kind = if export.is_type_wildcard
+                || export.is_inline_type_only
+                || statement_is_type_only
+            {
                 DependencyKind::TypeOnly
             } else {
                 DependencyKind::Ambiguous
@@ -192,5 +198,63 @@ mod tests {
         assert_eq!(edges.len(), 2);
         assert_eq!(edges[0].to, "src/b.ts");
         assert_eq!(edges[1].to, "src/a.ts");
+    }
+
+    #[test]
+    fn includes_barrel_and_compatibility_reexport_edges() {
+        let config = type_tune_core::config::ProjectConfig {
+            project_root: std::path::Path::new(".").to_path_buf(),
+            files: None,
+            include: None,
+            exclude: vec![],
+            base_url: None,
+            paths: BTreeMap::new(),
+            explicit_paths: BTreeMap::new(),
+            package_aliases: BTreeMap::new(),
+            preserve_path_aliases: false,
+            root_dirs: vec![],
+            module_suffixes: vec![],
+            custom_conditions: vec![],
+            package_require_condition: false,
+            package_node_condition: false,
+            allow_js: false,
+            resolve_json_module: None,
+            module_resolution: None,
+            max_node_module_js_depth: 0,
+            project_path: "tsconfig.json".into(),
+        };
+        let sources = BTreeMap::from([
+            (
+                "src/destination.ts".into(),
+                "import type { B } from './index'; export type A = B;".into(),
+            ),
+            (
+                "src/index.ts".into(),
+                "export type { A } from './original';".into(),
+            ),
+            (
+                "src/original.ts".into(),
+                "export type { A } from './destination';".into(),
+            ),
+        ]);
+        let edges = collect_edges(&config, &sources).expect("resolved re-export graph");
+        assert_eq!(edges.len(), 3);
+        assert!(
+            edges
+                .iter()
+                .all(|edge| edge.kind == DependencyKind::TypeOnly)
+        );
+        let comparison = dependency_graph::compare_cycles(&[], &edges);
+        assert_eq!(comparison.introduced.len(), 1);
+        assert!(
+            comparison.introduced[0]
+                .path
+                .contains(&"src/index.ts".into())
+        );
+        assert!(
+            comparison.introduced[0]
+                .path
+                .contains(&"src/original.ts".into())
+        );
     }
 }
