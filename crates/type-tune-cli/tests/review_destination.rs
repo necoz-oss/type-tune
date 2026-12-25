@@ -247,3 +247,49 @@ fn compiler_failure_rolls_back_custom_destination() {
         "export const broken: string = 42;\n"
     );
 }
+
+#[test]
+fn reviewed_move_reports_new_cycle_consistently_and_dry_run_keeps_snapshot() {
+    let tsc = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../node_modules/.bin")
+        .join(if cfg!(windows) { "tsc.cmd" } else { "tsc" });
+    if !tsc.exists() {
+        return;
+    }
+    let f = Fixture::new();
+    f.write(
+        "src/feature/source.ts",
+        "import type { Consumer } from '../consumer';\nexport type A = { consumer: Consumer };\nexport type B = { b: number };\n",
+    );
+    f.write(
+        "src/consumer.ts",
+        "import type { A } from './feature/source';\nexport type Consumer = { a: A };\n",
+    );
+    f.plan();
+    f.select(&[("A", "src/domain/a.ts")]);
+    let before = fs::read(f.path().join("src/feature/source.ts")).unwrap();
+    let dry = f.apply(true);
+    assert!(dry.status.success(), "{}", error(&dry));
+    let dry_text = error(&dry);
+    assert!(dry_text.contains("expanded existing cycle"), "{dry_text}");
+    assert!(
+        dry_text.contains("src/consumer.ts -> src/domain/a.ts -> src/consumer.ts"),
+        "{dry_text}"
+    );
+    assert_eq!(
+        before,
+        fs::read(f.path().join("src/feature/source.ts")).unwrap()
+    );
+    assert!(!f.path().join("src/domain/a.ts").exists());
+    let applied = f.apply(false);
+    assert!(applied.status.success(), "{}", error(&applied));
+    let apply_text = error(&applied);
+    assert!(
+        apply_text.contains("expanded existing cycle"),
+        "{apply_text}"
+    );
+    assert!(
+        apply_text.contains("src/consumer.ts -> src/domain/a.ts -> src/consumer.ts"),
+        "{apply_text}"
+    );
+}
