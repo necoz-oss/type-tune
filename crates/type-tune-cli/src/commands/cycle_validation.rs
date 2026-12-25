@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use type_tune_core::{
-    dependency_graph::{self, DependencyEdge, DependencyKind},
+    dependency_graph::{self, CycleChangeKind, DependencyEdge, DependencyKind},
     module_path::{
         resolve_relative_module_with_options,
         resolve_scoped_path_alias_with_base_url_and_module_suffixes,
@@ -25,12 +25,10 @@ pub(super) fn validate_cycle_overlay(
     let after = collect_edges(config, &rewritten)?;
     let comparison = dependency_graph::compare_cycles(&before, &after);
     for cycle in comparison.introduced {
-        let label = if cycle.expanded_existing {
-            "expanded existing cycle"
-        } else if cycle.added_edge_within_existing {
-            "new cyclic edge inside existing SCC"
-        } else {
-            "new cycle"
+        let label = match cycle.kind {
+            CycleChangeKind::New => "new cycle",
+            CycleChangeKind::ExpandedExisting => "expanded existing cycle",
+            CycleChangeKind::AddedEdgeWithinExisting => "new cyclic edge inside existing SCC",
         };
         eprintln!(
             "Warning: {label} (runtime behavior is ambiguous from available evidence): {}",
@@ -66,19 +64,14 @@ fn collect_edges(
             } else {
                 DependencyKind::Ambiguous
             };
-            imports
-                .entry(import.module_specifier.clone())
-                .and_modify(|current| {
-                    if kind == DependencyKind::Ambiguous {
-                        *current = kind;
-                    }
-                })
-                .or_insert(kind);
+            record_dependency(&mut imports, &import.module_specifier, kind);
         }
         for import in &parsed.import_analysis.inline_type_imports {
-            imports
-                .entry(import.module_specifier.clone())
-                .or_insert(DependencyKind::TypeOnly);
+            record_dependency(
+                &mut imports,
+                &import.module_specifier,
+                DependencyKind::TypeOnly,
+            );
         }
         for export in &parsed.re_exports {
             let statement_is_type_only = source
@@ -92,21 +85,12 @@ fn collect_edges(
             } else {
                 DependencyKind::Ambiguous
             };
-            imports
-                .entry(export.module_specifier.clone())
-                .and_modify(|current| {
-                    if kind == DependencyKind::Ambiguous {
-                        *current = kind;
-                    }
-                })
-                .or_insert(kind);
+            record_dependency(&mut imports, &export.module_specifier, kind);
         }
         // Keep side-effect and dynamic import forms in the graph even when the import parser has
         // no binding to attach. Their runtime behavior is ambiguous to this validator.
         for specifier in &parsed.unbound_module_specifiers {
-            imports
-                .entry(specifier.clone())
-                .or_insert(DependencyKind::Ambiguous);
+            record_dependency(&mut imports, specifier, DependencyKind::Ambiguous);
         }
         for (specifier, kind) in imports {
             let target = resolve_relative_module_with_options(
@@ -144,6 +128,17 @@ fn collect_edges(
     Ok(edges.into_iter().collect())
 }
 
+fn record_dependency(
+    imports: &mut BTreeMap<String, DependencyKind>,
+    specifier: &str,
+    kind: DependencyKind,
+) {
+    imports
+        .entry(specifier.to_owned())
+        .and_modify(|current| *current = current.merge(kind))
+        .or_insert(kind);
+}
+
 fn matches_configured_alias(
     specifier: &str,
     config: &type_tune_core::config::ProjectConfig,
@@ -161,18 +156,20 @@ fn matches_configured_alias(
 mod tests {
     use super::*;
 
-    #[test]
-    fn resolves_relative_and_alias_dependencies_to_module_identity() {
-        let config = type_tune_core::config::ProjectConfig {
+    fn fixture_config(
+        base_url: Option<&str>,
+        paths: BTreeMap<String, Vec<String>>,
+    ) -> type_tune_core::config::ProjectConfig {
+        type_tune_core::config::ProjectConfig {
             project_root: std::path::Path::new(".").to_path_buf(),
             files: None,
             include: None,
             exclude: vec![],
-            base_url: Some(".".into()),
-            paths: BTreeMap::from([("@/*".into(), vec!["src/*".into()])]),
+            base_url: base_url.map(str::to_owned),
+            preserve_path_aliases: !paths.is_empty(),
+            paths,
             explicit_paths: BTreeMap::new(),
             package_aliases: BTreeMap::new(),
-            preserve_path_aliases: true,
             root_dirs: vec![],
             module_suffixes: vec![],
             custom_conditions: vec![],
@@ -183,7 +180,15 @@ mod tests {
             module_resolution: None,
             max_node_module_js_depth: 0,
             project_path: "tsconfig.json".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn resolves_relative_and_alias_dependencies_to_module_identity() {
+        let config = fixture_config(
+            Some("."),
+            BTreeMap::from([("@/*".into(), vec!["src/*".into()])]),
+        );
         let sources = BTreeMap::from([
             (
                 "src/a.ts".into(),
@@ -202,27 +207,7 @@ mod tests {
 
     #[test]
     fn includes_barrel_and_compatibility_reexport_edges() {
-        let config = type_tune_core::config::ProjectConfig {
-            project_root: std::path::Path::new(".").to_path_buf(),
-            files: None,
-            include: None,
-            exclude: vec![],
-            base_url: None,
-            paths: BTreeMap::new(),
-            explicit_paths: BTreeMap::new(),
-            package_aliases: BTreeMap::new(),
-            preserve_path_aliases: false,
-            root_dirs: vec![],
-            module_suffixes: vec![],
-            custom_conditions: vec![],
-            package_require_condition: false,
-            package_node_condition: false,
-            allow_js: false,
-            resolve_json_module: None,
-            module_resolution: None,
-            max_node_module_js_depth: 0,
-            project_path: "tsconfig.json".into(),
-        };
+        let config = fixture_config(None, BTreeMap::new());
         let sources = BTreeMap::from([
             (
                 "src/destination.ts".into(),
@@ -256,5 +241,23 @@ mod tests {
                 .path
                 .contains(&"src/original.ts".into())
         );
+    }
+
+    #[test]
+    fn classifies_mixed_import_edges_as_ambiguous() {
+        let config = fixture_config(None, BTreeMap::new());
+        let sources = BTreeMap::from([
+            (
+                "src/a.ts".into(),
+                "import { type B, value } from './b'; export type A = B; export { value };".into(),
+            ),
+            (
+                "src/b.ts".into(),
+                "export type B = string; export const value = 1;".into(),
+            ),
+        ]);
+        let edges = collect_edges(&config, &sources).expect("resolved mixed import");
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].kind, DependencyKind::Ambiguous);
     }
 }

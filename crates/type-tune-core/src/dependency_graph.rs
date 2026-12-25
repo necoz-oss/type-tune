@@ -11,6 +11,17 @@ pub enum DependencyKind {
     Ambiguous,
 }
 
+impl DependencyKind {
+    /// Merges evidence conservatively: any ambiguous source keeps the aggregate ambiguous.
+    #[must_use]
+    pub const fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Ambiguous, _) | (_, Self::Ambiguous) => Self::Ambiguous,
+            (Self::TypeOnly, Self::TypeOnly) => Self::TypeOnly,
+        }
+    }
+}
+
 /// One resolved dependency between project module identities.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DependencyEdge {
@@ -24,13 +35,22 @@ pub struct DependencyEdge {
     pub kind: DependencyKind,
 }
 
+/// How the after-graph cycle differs from the before graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleChangeKind {
+    /// The after graph contains a component with no previously cyclic module.
+    New,
+    /// The after component contains modules from a smaller existing cycle component.
+    ExpandedExisting,
+    /// The same existing component gained a structural edge that participates in a cycle.
+    AddedEdgeWithinExisting,
+}
+
 /// A cycle or cycle expansion found in the after graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CycleChange {
-    /// `true` when the after SCC contains nodes from a previously cyclic SCC.
-    pub expanded_existing: bool,
-    /// `true` when SCC membership is unchanged but it gained a new internal edge.
-    pub added_edge_within_existing: bool,
+    /// Structural change classification.
+    pub kind: CycleChangeKind,
     /// Sorted modules in the after SCC.
     pub modules: Vec<String>,
     /// Deterministic representative cycle, including its repeated start module.
@@ -51,46 +71,61 @@ pub struct CycleComparison {
 /// Compares strongly connected components without enumerating all simple cycles.
 #[must_use]
 pub fn compare_cycles(before: &[DependencyEdge], after: &[DependencyEdge]) -> CycleComparison {
-    let before_topology = topology(before);
-    let after_topology = topology(after);
-    let before_adjacency = adjacency(&before_topology);
-    let after_adjacency = adjacency(&after_topology);
-    let before_sccs = cyclic_sccs_from_adjacency(&before_adjacency);
-    let after_sccs = cyclic_sccs_from_adjacency(&after_adjacency);
-    let mut result = CycleComparison::default();
+    let before_graph = ModuleGraph::new(before);
+    let after_graph = ModuleGraph::new(after);
+    let removed_cycles = before_graph
+        .cyclic_components
+        .iter()
+        .filter(|component| !after_graph.preserves_cycle_component(component))
+        .cloned()
+        .collect();
+    let mut result = CycleComparison {
+        removed_cycles,
+        introduced: Vec::new(),
+    };
 
-    for old in &before_sccs {
-        if !after_sccs
-            .iter()
-            .any(|new| old.iter().all(|node| new.contains(node)))
-        {
-            result.removed_cycles.push(old.clone());
+    let new_edges = after_graph
+        .topology
+        .difference(&before_graph.topology)
+        .cloned()
+        .collect::<Vec<_>>();
+    let evidence = aggregate_edge_evidence(after);
+    let mut new_edges_by_component = BTreeMap::<usize, Vec<StructuralEdge>>::new();
+    for edge in new_edges {
+        if let Some(component_index) = after_graph.component_index_for_edge(&edge) {
+            new_edges_by_component
+                .entry(component_index)
+                .or_default()
+                .push(edge);
         }
     }
-    for component in after_sccs {
-        let new_internal_edges = after_topology
-            .difference(&before_topology)
-            .filter(|(from, to)| component.contains(from) && component.contains(to))
-            .cloned()
-            .collect::<Vec<_>>();
-        let unchanged = before_sccs.contains(&component) && new_internal_edges.is_empty();
-        if unchanged {
+
+    for (component_index, component) in after_graph.cyclic_components.iter().enumerate() {
+        let Some(component_edges) = new_edges_by_component.remove(&component_index) else {
             continue;
-        }
-        let expanded_existing = before_sccs
+        };
+        let same_existing_component = before_graph.has_same_cycle_component(component);
+        let overlaps_existing_cycle = component
             .iter()
-            .any(|old| old != &component && old.iter().any(|node| component.contains(node)));
-        let new_edges = diagnostic_edges(after, &new_internal_edges);
-        let path = new_internal_edges.first().map_or_else(Vec::new, |edge| {
-            representative_cycle(&component, &after_adjacency, edge)
-        });
+            .any(|module| before_graph.cyclic_component_by_module.contains_key(module));
+        let kind = if same_existing_component {
+            CycleChangeKind::AddedEdgeWithinExisting
+        } else if overlaps_existing_cycle {
+            CycleChangeKind::ExpandedExisting
+        } else {
+            CycleChangeKind::New
+        };
+        let introduced_edge = component_edges
+            .first()
+            .expect("a changed cycle component has a new structural edge");
         result.introduced.push(CycleChange {
-            expanded_existing,
-            added_edge_within_existing: before_sccs.contains(&component)
-                && !new_internal_edges.is_empty(),
-            modules: component,
-            path,
-            new_edges,
+            kind,
+            modules: component.clone(),
+            path: representative_cycle(component, &after_graph.adjacency, introduced_edge),
+            new_edges: component_edges
+                .iter()
+                .filter_map(|edge| evidence.get(edge).cloned())
+                .collect(),
         });
     }
     result.removed_cycles.sort();
@@ -101,6 +136,100 @@ pub fn compare_cycles(before: &[DependencyEdge], after: &[DependencyEdge]) -> Cy
 }
 
 type StructuralEdge = (String, String);
+
+struct ModuleGraph {
+    topology: BTreeSet<StructuralEdge>,
+    adjacency: BTreeMap<String, BTreeSet<String>>,
+    cyclic_components: Vec<Vec<String>>,
+    cyclic_component_by_module: BTreeMap<String, usize>,
+}
+
+impl ModuleGraph {
+    fn new(edges: &[DependencyEdge]) -> Self {
+        let topology = topology(edges);
+        let adjacency = adjacency(&topology);
+        let cyclic_components = cyclic_sccs(&adjacency);
+        let cyclic_component_by_module = cyclic_components
+            .iter()
+            .enumerate()
+            .flat_map(|(index, component)| {
+                component.iter().cloned().map(move |module| (module, index))
+            })
+            .collect();
+        Self {
+            topology,
+            adjacency,
+            cyclic_components,
+            cyclic_component_by_module,
+        }
+    }
+
+    fn component_index_for_edge(&self, (from, to): &StructuralEdge) -> Option<usize> {
+        let component_index = *self.cyclic_component_by_module.get(from)?;
+        (self.cyclic_component_by_module.get(to) == Some(&component_index))
+            .then_some(component_index)
+    }
+
+    fn preserves_cycle_component(&self, before: &[String]) -> bool {
+        let Some(first) = before.first() else {
+            return false;
+        };
+        let Some(component_index) = self.cyclic_component_by_module.get(first) else {
+            return false;
+        };
+        let after = &self.cyclic_components[*component_index];
+        before
+            .iter()
+            .all(|module| after.binary_search(module).is_ok())
+    }
+
+    fn has_same_cycle_component(&self, component: &[String]) -> bool {
+        let Some(first) = component.first() else {
+            return false;
+        };
+        let Some(component_index) = self.cyclic_component_by_module.get(first) else {
+            return false;
+        };
+        self.cyclic_components[*component_index] == component
+    }
+}
+
+#[derive(Default)]
+struct EdgeEvidence {
+    specifiers: BTreeSet<String>,
+    kind: Option<DependencyKind>,
+}
+
+fn aggregate_edge_evidence(edges: &[DependencyEdge]) -> BTreeMap<StructuralEdge, DependencyEdge> {
+    let mut evidence = BTreeMap::<StructuralEdge, EdgeEvidence>::new();
+    for edge in edges {
+        let aggregate = evidence
+            .entry((edge.from.clone(), edge.to.clone()))
+            .or_default();
+        aggregate.specifiers.insert(edge.specifier.clone());
+        aggregate.kind = Some(
+            aggregate
+                .kind
+                .map_or(edge.kind, |kind| kind.merge(edge.kind)),
+        );
+    }
+    evidence
+        .into_iter()
+        .map(|((from, to), aggregate)| {
+            let edge = DependencyEdge {
+                from: from.clone(),
+                to: to.clone(),
+                specifier: aggregate
+                    .specifiers
+                    .into_iter()
+                    .next()
+                    .expect("each edge has a source specifier"),
+                kind: aggregate.kind.expect("each edge has a dependency kind"),
+            };
+            ((from, to), edge)
+        })
+        .collect()
+}
 
 fn topology(edges: &[DependencyEdge]) -> BTreeSet<StructuralEdge> {
     edges
@@ -121,29 +250,7 @@ fn adjacency(edges: &BTreeSet<StructuralEdge>) -> BTreeMap<String, BTreeSet<Stri
     adjacency
 }
 
-fn diagnostic_edges(after: &[DependencyEdge], new_edges: &[StructuralEdge]) -> Vec<DependencyEdge> {
-    new_edges
-        .iter()
-        .filter_map(|(from, to)| {
-            let mut matching = after
-                .iter()
-                .filter(|edge| edge.from == *from && edge.to == *to)
-                .cloned()
-                .collect::<Vec<_>>();
-            matching.sort();
-            let mut representative = matching.first()?.clone();
-            if matching
-                .iter()
-                .any(|edge| edge.kind == DependencyKind::Ambiguous)
-            {
-                representative.kind = DependencyKind::Ambiguous;
-            }
-            Some(representative)
-        })
-        .collect()
-}
-
-fn cyclic_sccs_from_adjacency(adjacency: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
+fn cyclic_sccs(adjacency: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
     let mut state = Tarjan::default();
     for node in adjacency.keys() {
         if !state.indices.contains_key(node) {
@@ -217,22 +324,30 @@ fn representative_cycle(
     if from == to {
         return vec![from.clone(), from.clone()];
     }
-    let mut queue = VecDeque::from([(to.clone(), vec![from.clone(), to.clone()])]);
+    let mut queue = VecDeque::from([to.clone()]);
+    let mut parent = BTreeMap::<String, String>::new();
     let mut seen = BTreeSet::from([to.clone()]);
-    while let Some((node, path)) = queue.pop_front() {
+    while let Some(node) = queue.pop_front() {
         for target in adjacency[&node]
             .iter()
             .filter(|target| members.contains(target))
         {
             if target == from {
-                let mut found = path;
-                found.push(from.clone());
-                return found;
+                parent.insert(from.clone(), node.clone());
+                let mut return_path = vec![from.clone()];
+                let mut cursor = from;
+                while cursor != to {
+                    cursor = parent
+                        .get(cursor)
+                        .expect("BFS parent exists for every visited path node");
+                    return_path.push(cursor.clone());
+                }
+                return_path.reverse();
+                return std::iter::once(from.clone()).chain(return_path).collect();
             }
             if seen.insert(target.clone()) {
-                let mut extended = path.clone();
-                extended.push(target.clone());
-                queue.push_back((target.clone(), extended));
+                parent.insert(target.clone(), node.clone());
+                queue.push_back(target.clone());
             }
         }
     }
@@ -256,7 +371,7 @@ mod tests {
     fn reports_new_cycle_between_acyclic_modules() {
         let changes = compare_cycles(&[], &[edge("a", "b"), edge("b", "a")]);
         assert_eq!(changes.introduced.len(), 1);
-        assert!(!changes.introduced[0].expanded_existing);
+        assert_eq!(changes.introduced[0].kind, CycleChangeKind::New);
         assert_eq!(changes.introduced[0].path, vec!["a", "b", "a"]);
     }
 
@@ -267,7 +382,7 @@ mod tests {
         let changes = compare_cycles(&before, &after);
         assert_eq!(changes.introduced.len(), 1);
         assert_eq!(changes.introduced[0].modules, vec!["x", "y"]);
-        assert!(!changes.introduced[0].expanded_existing);
+        assert_eq!(changes.introduced[0].kind, CycleChangeKind::New);
     }
 
     #[test]
@@ -276,7 +391,10 @@ mod tests {
         let after = [before.clone(), vec![edge("b", "c"), edge("c", "b")]].concat();
         let changes = compare_cycles(&before, &after);
         assert_eq!(changes.introduced.len(), 1);
-        assert!(changes.introduced[0].expanded_existing);
+        assert_eq!(
+            changes.introduced[0].kind,
+            CycleChangeKind::ExpandedExisting
+        );
         assert_eq!(changes.introduced[0].modules, vec!["a", "b", "c"]);
         assert_eq!(changes.introduced[0].path, vec!["b", "c", "b"]);
         assert!(changes.introduced[0].new_edges.iter().any(|edge| {
@@ -293,8 +411,10 @@ mod tests {
         let after = vec![edge("a", "b"), edge("b", "a"), edge("a", "a")];
         let changes = compare_cycles(&before, &after);
         assert_eq!(changes.introduced.len(), 1);
-        assert!(!changes.introduced[0].expanded_existing);
-        assert!(changes.introduced[0].added_edge_within_existing);
+        assert_eq!(
+            changes.introduced[0].kind,
+            CycleChangeKind::AddedEdgeWithinExisting
+        );
         assert_eq!(changes.introduced[0].path, vec!["a", "a"]);
         assert_eq!(changes.introduced[0].new_edges, vec![edge("a", "a")]);
     }
@@ -327,6 +447,7 @@ mod tests {
         assert_eq!(ab.specifier, "./b");
         assert_eq!(ab.kind, DependencyKind::Ambiguous);
         assert_eq!(changes.introduced[0].new_edges.len(), 2);
+        assert_eq!(changes.introduced[0].path, vec!["a", "b", "a"]);
     }
 
     #[test]
@@ -342,23 +463,27 @@ mod tests {
     fn measures_large_graph_comparison() {
         use std::time::Instant;
 
-        let count = 1_000;
-        let before = (0..count - 1)
+        const MODULE_COUNT: usize = 1_000;
+        let before = (0..MODULE_COUNT - 1)
             .map(|index| {
                 edge(
-                    &format!("src/{index:04}.ts"),
-                    &format!("src/{:04}.ts", index + 1),
+                    &format!("src/module-{index}.ts"),
+                    &format!("src/module-{}.ts", index + 1),
                 )
             })
             .collect::<Vec<_>>();
         let mut after = before.clone();
-        after.push(edge("src/0999.ts", "src/0000.ts"));
+        let last_module = MODULE_COUNT - 1;
+        after.push(edge(
+            &format!("src/module-{last_module}.ts"),
+            "src/module-0.ts",
+        ));
         let started = Instant::now();
         let changes = compare_cycles(&before, &after);
         let elapsed = started.elapsed();
         assert_eq!(changes.introduced.len(), 1);
         println!(
-            "cycle comparison: {count} modules, {} before edges, {} after edges, {:.3} ms",
+            "cycle comparison: {MODULE_COUNT} modules, {} before edges, {} after edges, {:.3} ms",
             before.len(),
             after.len(),
             elapsed.as_secs_f64() * 1_000.0
