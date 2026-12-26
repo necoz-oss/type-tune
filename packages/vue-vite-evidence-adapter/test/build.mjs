@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +10,9 @@ import { typeTuneVueEvidence } from '../src/index.mjs';
 const suppliedRoot = process.env.TYPE_TUNE_VUE_BUILD_ROOT;
 const existingProject = process.env.TYPE_TUNE_VUE_BUILD_EXISTING === '1';
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const root = suppliedRoot ? path.resolve(suppliedRoot) : await mkdtemp(path.join(os.tmpdir(), 'type-tune-vite-evidence-'));
-if (suppliedRoot) await mkdir(root, { recursive: true });
+const requestedRoot = suppliedRoot ? path.resolve(suppliedRoot) : await mkdtemp(path.join(os.tmpdir(), 'type-tune-vite-evidence-'));
+if (suppliedRoot) await mkdir(requestedRoot, { recursive: true });
+const root = realpathSync.native(requestedRoot);
 try {
   if (existingProject) {
     const files = await findVueFiles(root);
