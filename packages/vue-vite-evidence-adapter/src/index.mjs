@@ -145,9 +145,9 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
           byPath.set(call.path, previous);
         }
         const sfc = [...byPath].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([file, entries]) => {
-          const id = path.resolve(root, file).replaceAll(path.sep, '/');
+          const id = canonicalPath(path.resolve(root, file));
           const outputRecords = [...transformed].filter(([moduleId]) =>
-            moduleId.split('?')[0] === id && chunks.some((chunk) => chunk.modules.includes(moduleId))
+            sameFile(moduleId.split('?')[0], id) && chunks.some((chunk) => chunk.modules.includes(moduleId))
           );
           const moduleIds = outputRecords.map(([moduleId]) => moduleId);
           const chunk = chunks.find((entry) => entry.modules.some((moduleId) => moduleIds.includes(moduleId)));
@@ -209,6 +209,10 @@ function normalizeId(value) {
 }
 function canonicalPath(value) {
   return realpathSync.native(path.resolve(value));
+}
+function sameFile(left, right) {
+  try { return canonicalPath(left) === canonicalPath(right); }
+  catch { return false; }
 }
 function relativeSfc(root, filename) {
   const value = path.relative(root, canonicalPath(filename)).replaceAll(path.sep, '/');
