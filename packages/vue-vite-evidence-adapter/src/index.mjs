@@ -85,7 +85,8 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
       name: adapterId,
       enforce: 'post',
       configResolved(config) {
-        if (path.resolve(config.root) !== root) {
+        const configRoot = canonicalPath(config.root);
+        if (configRoot !== root) {
           throw new Error('Type Tune Vue evidence requires the configured project root');
         }
         pluginNames = config.plugins.map((plugin) => plugin.name);
@@ -95,7 +96,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
         if (config.build.ssr || config.build.lib || config.mode !== 'production') {
           throw new Error('Type Tune Vue evidence supports only a production client build');
         }
-        if (path.relative(root, path.resolve(config.root, config.build.outDir)).replaceAll(path.sep, '/') !== 'dist'
+        if (path.relative(root, path.resolve(configRoot, config.build.outDir)).replaceAll(path.sep, '/') !== 'dist'
           || config.build.assetsDir !== 'assets'
           || config.build.emptyOutDir === false
           || config.build.sourcemap
@@ -114,7 +115,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
         }
         configFile = config.configFile;
         configFileDependencies = config.configFileDependencies ?? [];
-        outputDir = path.relative(root, path.resolve(config.root, config.build.outDir)).replaceAll(path.sep, '/');
+        outputDir = path.relative(root, path.resolve(configRoot, config.build.outDir)).replaceAll(path.sep, '/');
       },
       transform(code, id) {
         const cleanId = id.split('?')[0];
@@ -275,7 +276,7 @@ function assertSupportedScriptOptions(options) {
 function projectInputs(root, configFile, configFileDependencies) {
   const paths = ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock'];
   for (const file of [configFile, ...configFileDependencies].filter(Boolean)) {
-    const relative = path.relative(root, file).replaceAll(path.sep, '/');
+    const relative = path.relative(root, canonicalPath(file)).replaceAll(path.sep, '/');
     if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('Vite config dependency is outside the project root');
     paths.push(relative);
   }
