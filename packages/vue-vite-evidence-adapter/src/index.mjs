@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +30,7 @@ const supportedPlugins = [
  * The wrapper only observes the public compiler-sfc calls made by plugin-vue.
  */
 export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vue-vite-build-evidence.json' }) {
-  const root = path.resolve(projectRoot);
+  const root = realpathSync.native(path.resolve(projectRoot));
   if (evidenceFile !== '.type-tune/vue-vite-build-evidence.json') throw new Error('Type Tune evidence path is fixed by the supported integration');
   const calls = [];
   const sfcSources = new Map();
@@ -45,7 +45,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
     ...compiler,
     parse(source, options) {
       const result = compiler.parse(source, options);
-      sfcSources.set(path.resolve(options.filename), sha256(source));
+      sfcSources.set(canonicalPath(options.filename), sha256(source));
       return result;
     },
     compileScript(descriptor, options) {
@@ -54,7 +54,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
       calls.push({
         path: relativeSfc(root, descriptor.filename),
         kind: options.inlineTemplate ? 'inline' : 'script',
-        sourceSha256: sfcSources.get(path.resolve(descriptor.filename)),
+        sourceSha256: sfcSources.get(canonicalPath(descriptor.filename)),
         templateSha256: null,
         options: scriptOptions(options),
         outputSha256: sha256(result.content),
@@ -69,7 +69,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
       calls.push({
         path: relativeSfc(root, options.filename),
         kind: 'separate',
-        sourceSha256: sfcSources.get(path.resolve(options.filename)),
+        sourceSha256: sfcSources.get(canonicalPath(options.filename)),
         templateSha256: sha256(options.source),
         options: templateOptions(options),
         outputSha256: sha256(result.code),
@@ -206,8 +206,11 @@ function sha256(value) {
 function normalizeId(value) {
   return path.resolve(value).replaceAll(path.sep, '/');
 }
+function canonicalPath(value) {
+  return realpathSync.native(path.resolve(value));
+}
 function relativeSfc(root, filename) {
-  const value = path.relative(root, filename).replaceAll(path.sep, '/');
+  const value = path.relative(root, canonicalPath(filename)).replaceAll(path.sep, '/');
   if (!value || value.startsWith('../') || path.isAbsolute(value) || !value.endsWith('.vue')) {
     throw new Error(`compiler call is outside the configured project root: ${filename}`);
   }
