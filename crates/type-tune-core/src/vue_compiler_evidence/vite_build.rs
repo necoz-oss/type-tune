@@ -535,7 +535,9 @@ fn validate_sfc_receipts(
         }
         let expected_module = root.join(&sfc.file).to_string_lossy().replace('\\', "/");
         if sfc.vite_transforms.iter().any(|transform| {
-            transform.module_id.split('?').next() != Some(expected_module.as_str())
+            transform.module_id.split('?').next().is_none_or(|module| {
+                !same_existing_path(Path::new(module), Path::new(&expected_module))
+            })
         }) {
             return Some(format!(
                 "Vue SFC {} transform receipt points at a different source module",
@@ -544,6 +546,22 @@ fn validate_sfc_receipts(
         }
     }
     None
+}
+
+fn same_existing_path(left: &Path, right: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (fs::canonicalize(left), fs::canonicalize(right)) else {
+        return false;
+    };
+    let left = left.to_string_lossy().replace('\\', "/");
+    let right = right.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    {
+        left.eq_ignore_ascii_case(&right)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 fn supported_compiler_options(options: &serde_json::Value) -> bool {
