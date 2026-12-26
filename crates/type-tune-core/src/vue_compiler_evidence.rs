@@ -1,35 +1,35 @@
-//! Vue compiler evidence for a narrowly supported Type Tune analysis profile and a controlled
-//! compiler integration.
+//! Vue compiler evidence for a pinned, opt-in Vite Vue build integration and legacy diagnostic
+//! profiles.
 //!
 //! Distinct claims are tracked and must not be conflated:
 //!
-//! 1. **Verified compiler artifact** — pinned `@vue/compiler-dom` bytes match the controlled probe.
+//! 1. **Verified compiler artifact** — a compiler artifact matches the controlled probe.
 //! 2. **Verified Type Tune analysis profile** — artifact, default delimiters, SFC inventory, and
 //!    absence of executable Vite/Vue CLI/Nuxt configuration under the project root.
 //! 3. **Verified controlled compiler invocation** — Type Tune compiled inventoried SFC templates
 //!    with recorded options through a Type Tune-owned driver and later replayed that invocation.
-//! 4. **Verified effective project build semantics** — proof that the project's actual build
-//!    consumes those compilation results.
+//! 4. **Verified effective project build semantics** — adapter assertions from a successful pinned
+//!    Vite build, independently rechecked against current SFCs, project inputs, transforms, and
+//!    emitted chunks.
 //! 5. **Verified template dependency completeness** — proof that templates introduce no untracked
 //!    type dependencies. This remains Issue #52.
 //!
-//! This module can establish (1) and (2) with [`establish_vue_compiler_evidence`]. That path never
-//! sets `effectiveProjectSemantics` to `verified`. Absence of `vite.config.*` / `vue.config.*` /
-//! `nuxt.config.*`, a pinned artifact, and a Type Tune-authored JSON document are insufficient to
-//! prove effective build semantics.
+//! [`validate_vue_compiler_evidence`] accepts the Vite artifact written by the public-API adapter
+//! only after checking its schema, input fingerprints, SFC coverage, transform relationships, and
+//! emitted chunk bytes. The adapter's compiler-call assertions are trusted only under the opt-in
+//! build contract; hashes alone do not authenticate artifact origin. The standalone analysis
+//! profile never establishes effective project build semantics.
 //!
 //! [`establish_vue_compiler_integration`] can establish (3) for the Type Tune-controlled compiler
 //! integration. It compiles inventoried SFC templates, pins the compiler and driver, and binds
-//! receipts to the same input snapshot. That invocation does **not** prove (4): Type Tune does not
-//! observe or control the project's build entry, and compilation receipts are not consumed by a
-//! supported project build. `effectiveProjectSemantics` therefore remains `unverified`, and
-//! `vueEvidenceFingerprint` is not authorized from controlled invocation alone.
+//! receipts to the same input snapshot. That invocation does **not** prove (4): compilation
+//! receipts are not consumed by the project's build. The legacy controlled invocation therefore
+//! leaves `effectiveProjectSemantics` `unverified`.
 //!
-//! Trust assumptions: the Type Tune binary, the operating system, and Node.js on PATH during
-//! establishment and during validation of the controlled integration. Project configuration,
-//! plugins, and user-authored evidence claims are untrusted. Compiler-reference and package-name
-//! checks are conservative rejection heuristics; their absence is not positive proof of build
-//! behavior.
+//! Type Tune does not execute build configuration or plugins during validation. The opt-in adapter
+//! and the user's Vite build process are trusted to make the recorded compiler assertions. Type
+//! Tune rechecks current inputs and outputs, but does not authenticate artifact authorship or
+//! defend against a malicious project owner.
 //!
 //! Filesystem writes under `.type-tune/` reject destination symlinks and path escapes, stage through
 //! temporary files created with `create_new`, and replace with `rename`. That is best-effort atomic
@@ -45,6 +45,7 @@ mod persist;
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod vite_build;
 
 use std::path::Path;
 
@@ -118,7 +119,7 @@ pub struct VueCompilerEvidence {
     pub integration: String,
     /// Provenance describing how the evidence was produced.
     pub provenance: String,
-    /// Effective project build semantics: never inferred from profile or invocation verification.
+    /// Effective project build semantics, verified only from accepted Vite build evidence.
     pub effective_project_semantics: String,
     /// Controlled compiler invocation: `verified` only after Type Tune compiled inventoried
     /// templates with recorded options. This is not effective project build semantics.
@@ -348,6 +349,12 @@ pub fn establish_vue_compiler_integration(
 /// Returns an error when the project root cannot be resolved.
 pub fn validate_vue_compiler_evidence(project_root: &Path) -> Result<VueCompilerEvidence> {
     let root = canonicalize_root(project_root)?;
+    let build_evidence_path = root
+        .join(EVIDENCE_DIR)
+        .join(vite_build::BUILD_EVIDENCE_FILE);
+    if build_evidence_path.exists() {
+        return vite_build::validate(&root);
+    }
     let evidence_path = root.join(EVIDENCE_DIR).join(EVIDENCE_FILE);
     if !path_exists_as_regular_file(&evidence_path) {
         return Ok(skeleton(
@@ -369,7 +376,8 @@ pub fn validate_vue_compiler_evidence(project_root: &Path) -> Result<VueCompiler
     evaluate_persisted_evidence(&root, compiler, &stored)
 }
 
-/// Returns the evidence fingerprint only when effective project semantics are independently verified.
+/// Returns the evidence fingerprint when the pinned build adapter assertions and independent
+/// Type Tune input/output checks both pass.
 ///
 /// Profile verification alone is never sufficient.
 #[must_use]
@@ -395,7 +403,7 @@ pub fn evidence_limitation(
         path: anchor_path.to_owned(),
         reason: ANALYSIS_LIMITATION_UNRESOLVED_VUE.to_owned(),
         message: format!(
-            "{anchor_path} could not be analyzed: {detail}. Effective Vue compiler semantics are {}; Type Tune does not assume default delimiters or project-declared compiler options. Establish a verified analysis profile with `type-tune establish-vue-compiler-evidence`, or record a controlled compiler invocation with `type-tune establish-vue-compiler-integration`. A verified controlled invocation still does not prove effective project build semantics or template dependency completeness. Exclude Vue components and regenerate the plan when evidence cannot be established. Missing trust anchor: {MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR}.",
+            "{anchor_path} could not be analyzed: {detail}. Effective Vue compiler semantics are {}; Type Tune does not assume default delimiters or project-declared compiler options. Run a production build using the pinned Type Tune Vite Vue evidence adapter, then regenerate the scan and reviewed plan. Type Tune does not execute Vite configuration or project plugins. The adapter call records remain trusted assertions; Vue template dependency analysis is still out of scope. Exclude Vue components and regenerate the plan when evidence cannot be established. Missing trust anchor: {MISSING_EFFECTIVE_SEMANTICS_TRUST_ANCHOR}.",
             evidence.effective_project_semantics
         ),
     }

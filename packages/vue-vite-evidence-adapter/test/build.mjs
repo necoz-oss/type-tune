@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'vite';
+import { typeTuneVueEvidence } from '../src/index.mjs';
+
+const suppliedRoot = process.env.TYPE_TUNE_VUE_BUILD_ROOT;
+const existingProject = process.env.TYPE_TUNE_VUE_BUILD_EXISTING === '1';
+const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const root = suppliedRoot ? path.resolve(suppliedRoot) : await mkdtemp(path.join(os.tmpdir(), 'type-tune-vite-evidence-'));
+if (suppliedRoot) await mkdir(root, { recursive: true });
+try {
+  if (existingProject) {
+    const files = await findVueFiles(root);
+    if (!files.length) throw new Error('existing Type Tune fixture has no Vue SFCs');
+    try { await readFile(path.join(root, 'package.json')); }
+    catch { await writePinnedManifest(root); }
+    try { await readFile(path.join(root, 'package-lock.json')); }
+    catch { await writePinnedLockfile(root); }
+    const imports = files.map((file, index) => {
+      const relative = path.relative('src', file).replaceAll(path.sep, '/');
+      return `import Component${index} from './${relative}';`;
+    }).join('\n');
+    await writeFile(path.join(root, 'index.html'), '<div id="app"></div><script type="module" src="/src/type-tune-vite-entry.js"></script>\n');
+    await writeFile(path.join(root, 'src/type-tune-vite-entry.js'), `${imports}\nconsole.log(${files.map((_, index) => `Component${index}`).join(', ')});\n`);
+    try { await symlink(path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules'), path.join(root, 'node_modules'), 'junction'); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  } else {
+    await mkdir(path.join(root, 'src'));
+    await symlink(path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules'), path.join(root, 'node_modules'), 'junction');
+    await writePinnedManifest(root);
+    await writePinnedLockfile(root);
+    await writeFile(path.join(root, 'index.html'), '<div id="app"></div><script type="module" src="/src/main.js"></script>\n');
+    await writeFile(path.join(root, 'src/main.js'), "import Inline from './Inline.vue'; import Separate from './Separate.vue'; console.log(Inline, Separate);\n");
+    await writeFile(path.join(root, 'src/Inline.vue'), '<script setup lang="ts">const label: string = "inline"</script><template><p>{{ label }}</p></template>\n');
+    await writeFile(path.join(root, 'src/Separate.vue'), '<script lang="ts">export default { name: "Separate" }</script><template><p>separate</p></template>\n');
+  }
+  const config = path.join(root, 'vite.config.mjs');
+  const adapter = fileURLToPath(new URL('../src/index.mjs', import.meta.url));
+  await writeFile(config, `import { typeTuneVueEvidence } from ${JSON.stringify(pathToFileURL(adapter).href)};\nexport default { plugins: typeTuneVueEvidence({ projectRoot: ${JSON.stringify(root)} }) };\n`);
+  await build({ root, configFile: config, logLevel: 'silent' });
+  const evidencePath = path.join(root, '.type-tune/vue-vite-build-evidence.json');
+  const firstEvidence = await readFile(evidencePath);
+  await build({ root, configFile: config, logLevel: 'silent' });
+  const secondEvidence = await readFile(evidencePath);
+  assert.deepEqual(secondEvidence, firstEvidence, 'repeated pinned builds must emit deterministic evidence');
+  const evidence = JSON.parse(secondEvidence.toString('utf8'));
+  assert.equal(evidence.verifiedByAdapter, true);
+  assert.deepEqual(evidence.versions, { vite: '7.2.2', pluginVue: '6.0.2', vue: '3.5.45' });
+  if (existingProject) {
+    assert.ok(evidence.sfc.some((item) => item.file === 'src/Card.vue'));
+  } else {
+    assert.deepEqual(evidence.sfc.map((item) => item.file), ['src/Inline.vue', 'src/Separate.vue']);
+    assert.ok(evidence.sfc.find((item) => item.file === 'src/Inline.vue').calls.some((call) => call.kind === 'inline'));
+    assert.ok(evidence.sfc.find((item) => item.file === 'src/Separate.vue').calls.some((call) => call.kind === 'separate'));
+  }
+  assert.ok(evidence.sfc.every((item) => item.viteTransforms.length > 0 && item.bundleSha256));
+} finally {
+  if (!suppliedRoot) await rm(root, { recursive: true, force: true });
+}
+
+async function writePinnedManifest(projectRoot) {
+  await writeFile(path.join(projectRoot, 'package.json'), JSON.stringify({
+    type: 'module',
+    devDependencies: { vite: '7.2.2', '@vitejs/plugin-vue': '6.0.2', vue: '3.5.45' },
+  }, null, 2) + '\n');
+}
+async function writePinnedLockfile(projectRoot) {
+  await writeFile(path.join(projectRoot, 'package-lock.json'), JSON.stringify({
+    name: 'type-tune-vue-vite-evidence-fixture',
+    version: '1.0.0',
+    lockfileVersion: 3,
+    packages: { '': { devDependencies: { vite: '7.2.2', '@vitejs/plugin-vue': '6.0.2', vue: '3.5.45' } } },
+  }, null, 2) + '\n');
+}
+
+async function findVueFiles(directory, relative = '') {
+  const found = [];
+  for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+    if (['.type-tune', 'dist', 'node_modules', '.git'].includes(entry.name)) continue;
+    const next = relative ? `${relative}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) found.push(...await findVueFiles(path.join(directory, entry.name), next));
+    else if (entry.isFile() && entry.name.endsWith('.vue')) found.push(next);
+  }
+  return found;
+}

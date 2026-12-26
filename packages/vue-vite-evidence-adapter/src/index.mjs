@@ -1,0 +1,292 @@
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vue from '@vitejs/plugin-vue';
+import * as compiler from 'vue/compiler-sfc';
+
+const require = createRequire(import.meta.url);
+const adapterId = 'type-tune-vite-vue-public-compiler-v1';
+const supported = {
+  vite: '7.2.2',
+  pluginVue: '6.0.2',
+  vue: '3.5.45',
+};
+const supportedPlugins = [
+  'vite:build-metadata', 'vite:watch-package-data', 'alias', 'vite:modulepreload-polyfill',
+  'vite:resolve', 'vite:html-inline-proxy', 'vite:css', 'vite:esbuild', 'vite:json',
+  'vite:wasm-helper', 'vite:worker', 'vite:asset', 'vite:vue', 'vite:wasm-fallback',
+  'vite:define', 'vite:css-post', 'vite:build-html', 'vite:worker-import-meta-url',
+  'vite:asset-import-meta-url', 'vite:force-amd-wrap-require', 'vite:force-systemjs-wrap-complete',
+  'vite:prepare-out-dir', 'commonjs', 'vite:data-uri', 'vite:rollup-options-plugins',
+  'vite:dynamic-import-vars', 'vite:import-glob', adapterId, 'vite:build-import-analysis',
+  'vite:esbuild-transpile', 'vite:terser', 'vite:license', 'vite:manifest', 'vite:ssr-manifest',
+  'vite:reporter', 'vite:load-fallback',
+];
+
+/**
+ * Creates the fixed Vue plugin used for Issue #51 build evidence.
+ * The wrapper only observes the public compiler-sfc calls made by plugin-vue.
+ */
+export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vue-vite-build-evidence.json' }) {
+  const root = path.resolve(projectRoot);
+  if (evidenceFile !== '.type-tune/vue-vite-build-evidence.json') throw new Error('Type Tune evidence path is fixed by the supported integration');
+  const calls = [];
+  const sfcSources = new Map();
+  const transformed = new Map();
+  let versions;
+  let configFile;
+  let configFileDependencies = [];
+  let pluginNames = [];
+  const projectRequire = createRequire(path.join(root, 'package.json'));
+  let outputDir;
+  let evidence;
+  const wrappedCompiler = {
+    ...compiler,
+    parse(source, options) {
+      const result = compiler.parse(source, options);
+      sfcSources.set(path.resolve(options.filename), sha256(source));
+      return result;
+    },
+    compileScript(descriptor, options) {
+      assertSupportedScriptOptions(options);
+      const result = compiler.compileScript(descriptor, options);
+      calls.push({
+        path: relativeSfc(root, descriptor.filename),
+        kind: options.inlineTemplate ? 'inline' : 'script',
+        sourceSha256: sfcSources.get(path.resolve(descriptor.filename)),
+        templateSha256: null,
+        options: scriptOptions(options),
+        outputSha256: sha256(result.content),
+        outputCode: result.content,
+      });
+      return result;
+    },
+    compileTemplate(options) {
+      assertSupportedTemplateOptions(options);
+      const result = compiler.compileTemplate(options);
+      if (result.errors.length) throw new Error(`Type Tune evidence rejects compiler errors in ${options.filename}`);
+      calls.push({
+        path: relativeSfc(root, options.filename),
+        kind: 'separate',
+        sourceSha256: sfcSources.get(path.resolve(options.filename)),
+        templateSha256: sha256(options.source),
+        options: templateOptions(options),
+        outputSha256: sha256(result.code),
+        outputCode: result.code,
+      });
+      return result;
+    },
+  };
+
+  return [
+    vue({ compiler: wrappedCompiler }),
+    {
+      name: adapterId,
+      enforce: 'post',
+      configResolved(config) {
+        if (path.resolve(config.root) !== root) {
+          throw new Error('Type Tune Vue evidence requires the configured project root');
+        }
+        pluginNames = config.plugins.map((plugin) => plugin.name);
+        if (JSON.stringify(pluginNames) !== JSON.stringify(supportedPlugins)) {
+          throw new Error(`unsupported Vite plugin set: ${pluginNames.join(', ')}`);
+        }
+        if (config.build.ssr || config.build.lib || config.mode !== 'production') {
+          throw new Error('Type Tune Vue evidence supports only a production client build');
+        }
+        if (path.relative(root, path.resolve(config.root, config.build.outDir)).replaceAll(path.sep, '/') !== 'dist'
+          || config.build.assetsDir !== 'assets'
+          || config.build.emptyOutDir === false
+          || config.build.sourcemap
+          || config.build.rollupOptions.input
+          || config.build.rollupOptions.plugins?.length
+          || config.build.rollupOptions.output) {
+          throw new Error('Type Tune Vue evidence requires the fixed dist/assets production output configuration');
+        }
+        versions = {
+          vite: readVersion('vite', projectRequire),
+          pluginVue: readVersion('@vitejs/plugin-vue'),
+          vue: readVersion('vue', projectRequire),
+        };
+        if (Object.keys(supported).some((key) => versions[key] !== supported[key])) {
+          throw new Error(`unsupported Vue build tool versions: ${JSON.stringify(versions)}`);
+        }
+        configFile = config.configFile;
+        configFileDependencies = config.configFileDependencies ?? [];
+        outputDir = path.relative(root, path.resolve(config.root, config.build.outDir)).replaceAll(path.sep, '/');
+      },
+      transform(code, id) {
+        const cleanId = id.split('?')[0];
+        if (!cleanId.endsWith('.vue')) return null;
+        const sourceFile = normalizeId(cleanId);
+        const compilerOutputs = calls
+          .filter((call) => normalizeId(path.resolve(root, call.path)) === sourceFile)
+          .map((call) => call.outputSha256)
+          .sort();
+        transformed.set(normalizeId(id), { sha256: sha256(code), compilerOutputs });
+        return null;
+      },
+      generateBundle(_options, bundle) {
+        const chunks = [];
+        for (const [fileName, item] of Object.entries(bundle)) {
+          if (item.type !== 'chunk') continue;
+          chunks.push({
+            file: fileName,
+            sha256: sha256(item.code),
+            modules: Object.keys(item.modules).map(normalizeId).sort(),
+          });
+        }
+        const byPath = new Map();
+        for (const call of calls) {
+          const previous = byPath.get(call.path) ?? [];
+          previous.push(call);
+          byPath.set(call.path, previous);
+        }
+        const sfc = [...byPath].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([file, entries]) => {
+          const id = path.resolve(root, file).replaceAll(path.sep, '/');
+          const outputRecords = [...transformed].filter(([moduleId]) =>
+            moduleId.split('?')[0] === id && chunks.some((chunk) => chunk.modules.includes(moduleId))
+          );
+          const moduleIds = outputRecords.map(([moduleId]) => moduleId);
+          const chunk = chunks.find((entry) => entry.modules.some((moduleId) => moduleIds.includes(moduleId)));
+          if (!outputRecords.length || !chunk) throw new Error(`Vite build output does not contain observed Vue module ${file}`);
+          return {
+            file,
+            sourceSha256: entries[0].sourceSha256,
+            calls: entries.map(({ outputCode: _outputCode, ...call }) => call),
+            viteTransforms: outputRecords.map(([moduleId, output]) => ({
+              moduleId,
+              viteTransformSha256: output.sha256,
+              compilerOutputSha256s: output.compilerOutputs,
+            })),
+            bundleFile: chunk.file,
+            bundleSha256: chunk.sha256,
+          };
+        });
+        if (!sfc.length) throw new Error('Type Tune evidence observed no compiled Vue SFCs');
+        const source = {
+          schemaVersion: 1,
+          adapter: adapterId,
+          adapterSourceSha256: sha256(readFileSync(fileURLToPath(import.meta.url))),
+          versions,
+          projectRoot: '.',
+          outputDir,
+          plugins: pluginNames,
+          projectInputs: projectInputs(root, configFile, configFileDependencies),
+          sfc,
+          chunks: chunks.sort((a, b) => a.file.localeCompare(b.file, 'en')),
+          assertion: 'Public compiler calls and Vite outputs were observed by the adapter during this build.',
+          verifiedByAdapter: true,
+        };
+        evidence = source;
+      },
+      writeBundle() {
+        const destination = path.resolve(root, evidenceFile);
+        if (!destination.startsWith(`${root}${path.sep}`)) throw new Error('evidence path escapes project root');
+        const directory = path.dirname(destination);
+        if (existsSync(directory) && lstatSync(directory).isSymbolicLink()) throw new Error('evidence directory is a symlink');
+        mkdirSync(directory, { recursive: true });
+        if (existsSync(destination) && lstatSync(destination).isSymbolicLink()) throw new Error('evidence file is a symlink');
+        const temporary = `${destination}.${process.pid}.tmp`;
+        writeFileSync(temporary, `${JSON.stringify(evidence, null, 2)}\n`, { flag: 'wx' });
+        try { renameSync(temporary, destination); }
+        catch (error) { try { require('node:fs').unlinkSync(temporary); } catch {} throw error; }
+      },
+    },
+  ];
+}
+
+function readVersion(name, fromProject = require) {
+  return fromProject(`${name}/package.json`).version;
+}
+function sha256(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+function normalizeId(value) {
+  return path.resolve(value).replaceAll(path.sep, '/');
+}
+function relativeSfc(root, filename) {
+  const value = path.relative(root, filename).replaceAll(path.sep, '/');
+  if (!value || value.startsWith('../') || path.isAbsolute(value) || !value.endsWith('.vue')) {
+    throw new Error(`compiler call is outside the configured project root: ${filename}`);
+  }
+  return value;
+}
+function scriptOptions(options) {
+  return {
+    optionKeys: Object.keys(options).sort(),
+    idSha256: sha256(options.id),
+    inlineTemplate: options.inlineTemplate === true,
+    isProd: options.isProd === true,
+    sourceMap: options.sourceMap === true,
+    customElement: options.customElement === true,
+    genDefaultAs: options.genDefaultAs ?? null,
+    templateOptions: compilerOptionsSummary(options.templateOptions?.compilerOptions ?? {}),
+    propsDestructure: options.propsDestructure ?? false,
+    hoistStatic: options.hoistStatic ?? true,
+  };
+}
+function templateOptions(options) {
+  return {
+    optionKeys: Object.keys(options).filter((key) => key !== 'source').sort(),
+    idSha256: sha256(options.id),
+    ...compilerOptionsSummary(options.compilerOptions ?? {}),
+    preprocessLang: options.preprocessLang ?? null,
+    isProd: options.isProd === true,
+    scoped: options.scoped === true,
+    ssr: options.ssr === true,
+    slotted: options.slotted === true,
+  };
+}
+function compilerOptionsSummary(options) {
+  return {
+    optionKeys: Object.keys(options).filter((key) => key !== 'nodeTransforms' && key !== 'directiveTransforms').sort(),
+    mode: options.mode ?? 'function',
+    delimiters: options.delimiters ?? ['{{', '}}'],
+    expressionPlugins: options.expressionPlugins ?? ['typescript'],
+    transforms: options.nodeTransforms?.length ?? 0,
+    directives: Object.keys(options.directiveTransforms ?? {}).sort(),
+    scopeId: options.scopeId ?? null,
+    sourceMap: options.sourceMap === true,
+    bindingMetadataSha256: options.bindingMetadata === undefined ? null : sha256(JSON.stringify(stableValue(options.bindingMetadata))),
+  };
+}
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableValue(value[key])]));
+  }
+  if (typeof value === 'function') throw new Error('Type Tune evidence rejects executable compiler options');
+  return value;
+}
+function assertSupportedScriptOptions(options) {
+  const compilerOptions = options?.templateOptions?.compilerOptions ?? {};
+  if ((compilerOptions.delimiters ?? ['{{', '}}']).join('\0') !== '{{\0}}') {
+    throw new Error('Type Tune evidence requires default template delimiters');
+  }
+  if (compilerOptions.nodeTransforms?.length || Object.keys(compilerOptions.directiveTransforms ?? {}).length) {
+    throw new Error('Type Tune evidence does not support custom compiler transforms');
+  }
+}
+function projectInputs(root, configFile, configFileDependencies) {
+  const paths = ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock'];
+  for (const file of [configFile, ...configFileDependencies].filter(Boolean)) {
+    const relative = path.relative(root, file).replaceAll(path.sep, '/');
+    if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('Vite config dependency is outside the project root');
+    paths.push(relative);
+  }
+  return [...new Set(paths)].sort((a, b) => a.localeCompare(b, 'en')).map((file) => {
+    try { return { file, sha256: sha256(readFileSync(path.join(root, file))) }; }
+    catch (error) { if (error.code === 'ENOENT') return { file, sha256: null }; throw error; }
+  });
+}
+function assertSupportedTemplateOptions(options) {
+  const compilerOptions = options.compilerOptions ?? {};
+  if ((compilerOptions.delimiters ?? ['{{', '}}']).join('\0') !== '{{\0}}' ||
+      compilerOptions.nodeTransforms?.length || Object.keys(compilerOptions.directiveTransforms ?? {}).length ||
+      options.preprocessLang) {
+    throw new Error('Type Tune evidence rejects custom delimiters, transforms, and preprocessors');
+  }
+}

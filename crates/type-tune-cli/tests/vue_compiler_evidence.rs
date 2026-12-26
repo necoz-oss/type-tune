@@ -152,6 +152,21 @@ impl Fixture {
         );
         evidence
     }
+
+    fn build_vite_evidence(&self) {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let result = Command::new("node")
+            .current_dir(&repo)
+            .arg(repo.join("packages/vue-vite-evidence-adapter/test/build.mjs"))
+            .env("TYPE_TUNE_VUE_BUILD_ROOT", self.root())
+            .env("TYPE_TUNE_VUE_BUILD_EXISTING", "1")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", output_text(&result));
+    }
 }
 
 fn output_text(output: &Output) -> String {
@@ -689,6 +704,74 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
     let apply = fixture.run(&["apply", "--plan", "plan.json", "--accept-unreviewed"]);
     assert!(!apply.status.success(), "{}", output_text(&apply));
     assert_eq!(snapshot(&fixture.root()), before_compiler);
+}
+
+#[test]
+fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
+    let fixture = Fixture::with_vue();
+    fixture.write(
+        "src/Card.vue",
+        "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p>Person card</p></template>\n",
+    );
+    fixture.build_vite_evidence();
+
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert!(
+        scan_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["reason"] == "unresolvedVueSfc" }),
+        "Issue #51 must not enable Issue #52 template analysis: {scan_json}"
+    );
+
+    let plan = fixture.run(&[
+        "plan",
+        "--project",
+        "tsconfig.json",
+        "--out",
+        "plan.json",
+        "--markdown",
+        "plan.md",
+        "--min-referrers",
+        "2",
+        "--default-status",
+        "apply",
+    ]);
+    assert!(plan.status.success(), "{}", output_text(&plan));
+    let plan_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.root().join("plan.json")).unwrap()).unwrap();
+    let fingerprint = plan_json["resolution"]["vueEvidenceFingerprint"]
+        .as_str()
+        .expect("verified build evidence is bound to the reviewed plan");
+    assert_eq!(fingerprint.len(), 64);
+
+    let evidence_path = fixture
+        .root()
+        .join(".type-tune/vue-vite-build-evidence.json");
+    let evidence = fs::read(&evidence_path).unwrap();
+    fs::write(&evidence_path, [evidence.as_slice(), b"\n"].concat()).unwrap();
+    let before_apply = snapshot(fixture.root());
+    for dry_run in [false, true] {
+        let mut args = vec!["apply", "--plan", "plan.json", "--accept-unreviewed"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        let apply = fixture.run(&args);
+        assert!(!apply.status.success(), "{}", output_text(&apply));
+        assert!(output_text(&apply).contains("Stale Vue compiler evidence"));
+        assert_eq!(snapshot(fixture.root()), before_apply);
+    }
 }
 
 #[test]
