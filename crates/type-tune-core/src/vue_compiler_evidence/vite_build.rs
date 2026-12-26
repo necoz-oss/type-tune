@@ -17,7 +17,7 @@ use crate::{Result, hash::sha256};
 
 pub(super) const ADAPTER_ID: &str = "type-tune-vite-vue-public-compiler-v1";
 const ADAPTER_SOURCE_SHA256: &str =
-    "e577c48b2174ee81e50b70b8ccdc3f6626ec807f3c0b9ff98b20176825dee9a1";
+    "678915333cf499831daa61af8fe74267ec4741cd8c3050a168945bcf78b5e1f9";
 const SUPPORTED_PLUGINS: [&str; 36] = [
     "vite:build-metadata",
     "vite:watch-package-data",

@@ -39,7 +39,6 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
   let configFile;
   let configFileDependencies = [];
   let pluginNames = [];
-  const projectRequire = createRequire(path.join(root, 'package.json'));
   let outputDir;
   let evidence;
   const wrappedCompiler = {
@@ -106,9 +105,9 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
           throw new Error('Type Tune Vue evidence requires the fixed dist/assets production output configuration');
         }
         versions = {
-          vite: readVersion('vite', projectRequire),
+          vite: readVersion('vite'),
           pluginVue: readVersion('@vitejs/plugin-vue'),
-          vue: readVersion('vue', projectRequire),
+          vue: readVersion('vue'),
         };
         if (Object.keys(supported).some((key) => versions[key] !== supported[key])) {
           throw new Error(`unsupported Vue build tool versions: ${JSON.stringify(versions)}`);
