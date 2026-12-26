@@ -34,6 +34,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
   if (evidenceFile !== '.type-tune/vue-vite-build-evidence.json') throw new Error('Type Tune evidence path is fixed by the supported integration');
   const calls = [];
   const sfcSources = new Map();
+  const compilerInputs = new Map();
   const transformed = new Map();
   let versions;
   let configFile;
@@ -50,14 +51,18 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
     },
     compileScript(descriptor, options) {
       assertSupportedScriptOptions(options);
-      const result = compiler.compileScript(descriptor, options);
+      const observedOptions = observeCompilerFileSystem(root, options, compilerInputs);
+      const result = compiler.compileScript(descriptor, observedOptions);
+      const outputSha256 = sha256(result.content);
+      const callPath = relativeSfc(root, descriptor.filename);
       calls.push({
-        path: relativeSfc(root, descriptor.filename),
+        callId: compilerCallId(callPath, options.inlineTemplate ? 'inline' : 'script', outputSha256, calls),
+        path: callPath,
         kind: options.inlineTemplate ? 'inline' : 'script',
         sourceSha256: sfcSources.get(canonicalPath(descriptor.filename)),
         templateSha256: null,
         options: scriptOptions(options),
-        outputSha256: sha256(result.content),
+        outputSha256,
         outputCode: result.content,
       });
       return result;
@@ -66,13 +71,16 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
       assertSupportedTemplateOptions(options);
       const result = compiler.compileTemplate(options);
       if (result.errors.length) throw new Error(`Type Tune evidence rejects compiler errors in ${options.filename}`);
+      const outputSha256 = sha256(result.code);
+      const callPath = relativeSfc(root, options.filename);
       calls.push({
-        path: relativeSfc(root, options.filename),
+        callId: compilerCallId(callPath, 'separate', outputSha256, calls),
+        path: callPath,
         kind: 'separate',
         sourceSha256: sfcSources.get(canonicalPath(options.filename)),
         templateSha256: sha256(options.source),
         options: templateOptions(options),
-        outputSha256: sha256(result.code),
+        outputSha256,
         outputCode: result.code,
       });
       return result;
@@ -121,11 +129,20 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
         const cleanId = id.split('?')[0];
         if (!cleanId.endsWith('.vue')) return null;
         const sourceFile = normalizeId(cleanId);
+        const isScriptModule = /(?:\?|&)vue&type=script(?:&|$)/.test(id);
+        const isSfcWrapperModule = id === cleanId;
         const compilerOutputs = calls
-          .filter((call) => normalizeId(path.resolve(root, call.path)) === sourceFile)
-          .map((call) => call.outputSha256)
-          .sort();
-        transformed.set(normalizeId(id), { sha256: sha256(code), compilerOutputs });
+          .filter((call) => normalizeId(path.resolve(root, call.path)) === sourceFile
+            && ((isScriptModule && call.kind !== 'separate')
+              || (isSfcWrapperModule && call.kind === 'separate')))
+          .sort((left, right) => left.callId.localeCompare(right.callId, 'en'));
+        if (compilerOutputs.length) {
+          transformed.set(normalizeId(id), {
+            sha256: sha256(code),
+            compilerCallIds: compilerOutputs.map((call) => call.callId),
+            compilerOutputs: compilerOutputs.map((call) => call.outputSha256),
+          });
+        }
         return null;
       },
       generateBundle(_options, bundle) {
@@ -159,6 +176,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
             viteTransforms: outputRecords.map(([moduleId, output]) => ({
               moduleId,
               viteTransformSha256: output.sha256,
+              compilerCallIds: output.compilerCallIds,
               compilerOutputSha256s: output.compilerOutputs,
             })),
             bundleFile: chunk.file,
@@ -174,7 +192,8 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
           projectRoot: '.',
           outputDir,
           plugins: pluginNames,
-          projectInputs: projectInputs(root, configFile, configFileDependencies),
+          configDependencies: configDependencyPaths(root, configFile, configFileDependencies),
+          projectInputs: projectInputs(root, configFile, configFileDependencies, compilerInputs),
           sfc,
           chunks: chunks.sort((a, b) => a.file.localeCompare(b.file, 'en')),
           assertion: 'Public compiler calls and Vite outputs were observed by the adapter during this build.',
@@ -205,6 +224,7 @@ function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 function normalizeId(value) {
+  if (value.startsWith('\0')) return value;
   return path.resolve(value).replaceAll(path.sep, '/');
 }
 function canonicalPath(value) {
@@ -213,6 +233,37 @@ function canonicalPath(value) {
 function sameFile(left, right) {
   try { return canonicalPath(left) === canonicalPath(right); }
   catch { return false; }
+}
+function compilerCallId(file, kind, outputSha256, calls) {
+  const occurrence = calls.filter((call) => call.path === file).length;
+  return sha256(`${file}\0${kind}\0${occurrence}\0${outputSha256}`);
+}
+function observeCompilerFileSystem(root, options, compilerInputs) {
+  if (options.fs !== undefined) throw new Error('Type Tune evidence rejects custom compiler file systems');
+  return {
+    ...options,
+    fs: {
+      fileExists(file) {
+        return existsSync(file);
+      },
+      readFile(file) {
+        const absolute = path.isAbsolute(file) ? path.resolve(file) : path.resolve(root, file);
+        const canonical = canonicalPath(absolute);
+        const relative = path.relative(root, canonical).replaceAll(path.sep, '/');
+        if (!relative || relative.startsWith('../') || path.isAbsolute(relative)) {
+          throw new Error(`Type Tune evidence rejects an external compiler input: ${file}`);
+        }
+        const content = readFileSync(canonical, 'utf8');
+        const fingerprint = sha256(content);
+        if (compilerInputs.has(relative) && compilerInputs.get(relative) !== fingerprint) {
+          throw new Error(`Type Tune evidence observed a compiler input changing during the build: ${relative}`);
+        }
+        compilerInputs.set(relative, fingerprint);
+        return content;
+      },
+      realpath(file) { return canonicalPath(file); },
+    },
+  };
 }
 function relativeSfc(root, filename) {
   const value = path.relative(root, canonicalPath(filename)).replaceAll(path.sep, '/');
@@ -223,7 +274,7 @@ function relativeSfc(root, filename) {
 }
 function scriptOptions(options) {
   return {
-    optionKeys: Object.keys(options).sort(),
+    optionKeys: Object.keys(options).filter((key) => key !== 'fs').sort(),
     idSha256: sha256(options.id),
     inlineTemplate: options.inlineTemplate === true,
     isProd: options.isProd === true,
@@ -277,14 +328,29 @@ function assertSupportedScriptOptions(options) {
     throw new Error('Type Tune evidence does not support custom compiler transforms');
   }
 }
-function projectInputs(root, configFile, configFileDependencies) {
+function configDependencyPaths(root, configFile, configFileDependencies) {
+  const configPath = configFile ? canonicalPath(configFile) : null;
+  return [...new Set(configFileDependencies.filter(Boolean).map((file) => canonicalPath(file)))]
+    .filter((file) => file !== configPath)
+    .map((file) => {
+      const relative = path.relative(root, file).replaceAll(path.sep, '/');
+      if (!relative || relative.startsWith('../') || path.isAbsolute(relative)) {
+        throw new Error('Vite config dependency is outside the project root');
+      }
+      return relative;
+    })
+    .sort((a, b) => a.localeCompare(b, 'en'));
+}
+function projectInputs(root, configFile, configFileDependencies, compilerInputs) {
   const paths = ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock'];
   for (const file of [configFile, ...configFileDependencies].filter(Boolean)) {
     const relative = path.relative(root, canonicalPath(file)).replaceAll(path.sep, '/');
     if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('Vite config dependency is outside the project root');
     paths.push(relative);
   }
+  for (const relative of compilerInputs.keys()) paths.push(relative);
   return [...new Set(paths)].sort((a, b) => a.localeCompare(b, 'en')).map((file) => {
+    if (compilerInputs.has(file)) return { file, sha256: compilerInputs.get(file) };
     try { return { file, sha256: sha256(readFileSync(path.join(root, file))) }; }
     catch (error) { if (error.code === 'ENOENT') return { file, sha256: null }; throw error; }
   });

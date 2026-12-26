@@ -714,6 +714,22 @@ fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
         "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p>Person card</p></template>\n",
     );
     fixture.build_vite_evidence();
+    let built_evidence: serde_json::Value = serde_json::from_slice(
+        &fs::read(
+            fixture
+                .root()
+                .join(".type-tune/vue-vite-build-evidence.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        built_evidence["projectInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|input| input["file"] == "src/model.ts")
+    );
 
     let scan = fixture.run(&[
         "scan",
@@ -755,6 +771,26 @@ fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
         .as_str()
         .expect("verified build evidence is bound to the reviewed plan");
     assert_eq!(fingerprint.len(), 64);
+
+    let model_path = fixture.root().join("src/model.ts");
+    let model = fs::read(&model_path).unwrap();
+    fs::write(
+        &model_path,
+        [model.as_slice(), b"\n// changed declaration input"].concat(),
+    )
+    .unwrap();
+    let before_stale_input_apply = snapshot(fixture.root());
+    for dry_run in [false, true] {
+        let mut args = vec!["apply", "--plan", "plan.json", "--accept-unreviewed"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        let apply = fixture.run(&args);
+        assert!(!apply.status.success(), "{}", output_text(&apply));
+        assert!(output_text(&apply).contains("Stale Vue compiler evidence"));
+        assert_eq!(snapshot(fixture.root()), before_stale_input_apply);
+    }
+    fs::write(&model_path, model).unwrap();
 
     let evidence_path = fixture
         .root()

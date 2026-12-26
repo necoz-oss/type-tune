@@ -17,7 +17,7 @@ use crate::{Result, hash::sha256};
 
 pub(super) const ADAPTER_ID: &str = "type-tune-vite-vue-public-compiler-v1";
 const ADAPTER_SOURCE_SHA256: &str =
-    "9bd2917749d234eff73277a4547ae135edfe550dd6101b832dd0a9787922a11a";
+    "1b3e69842ce14a721adba00d691ae9df4733ab0f5d7a15493989198b671c3e46";
 const SUPPORTED_PLUGINS: [&str; 36] = [
     "vite:build-metadata",
     "vite:watch-package-data",
@@ -70,6 +70,7 @@ struct Artifact {
     project_root: String,
     output_dir: String,
     plugins: Vec<String>,
+    config_dependencies: Vec<String>,
     project_inputs: Vec<ProjectInput>,
     sfc: Vec<Sfc>,
     chunks: Vec<Chunk>,
@@ -108,6 +109,7 @@ struct Sfc {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CompilerCall {
+    call_id: String,
     path: String,
     kind: String,
     source_sha256: String,
@@ -131,6 +133,7 @@ where
 struct Transform {
     module_id: String,
     vite_transform_sha256: String,
+    compiler_call_ids: Vec<String>,
     compiler_output_sha256s: Vec<String>,
 }
 
@@ -205,7 +208,11 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
         }
         Err(reason) => return Ok(fail(&reason)),
     };
-    if let Some(reason) = validate_project_inputs(root, &artifact.project_inputs) {
+    if let Some(reason) = validate_project_inputs(
+        root,
+        &artifact.project_inputs,
+        &artifact.config_dependencies,
+    ) {
         return Ok(fail(&reason));
     }
     if let Some(reason) = validate_chunks(root, &artifact) {
@@ -272,7 +279,11 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
     Ok(evidence)
 }
 
-fn validate_project_inputs(root: &Path, inputs: &[ProjectInput]) -> Option<String> {
+fn validate_project_inputs(
+    root: &Path,
+    inputs: &[ProjectInput],
+    config_dependencies: &[String],
+) -> Option<String> {
     let mut actual = BTreeMap::new();
     for input in inputs {
         if !safe_relative(&input.file) || actual.contains_key(input.file.as_str()) {
@@ -299,8 +310,10 @@ fn validate_project_inputs(root: &Path, inputs: &[ProjectInput]) -> Option<Strin
         }
         actual.insert(input.file.as_str(), input.sha256.as_deref());
     }
-    if !actual.contains_key("package.json")
-        || !actual.keys().any(|name| name.starts_with("vite.config."))
+    if !actual.get("package.json").is_some_and(Option::is_some)
+        || !actual
+            .iter()
+            .any(|(name, digest)| name.starts_with("vite.config.") && digest.is_some())
         || !["pnpm-lock.yaml", "package-lock.json", "yarn.lock"]
             .iter()
             .any(|name| actual.get(name).is_some_and(Option::is_some))
@@ -318,6 +331,17 @@ fn validate_project_inputs(root: &Path, inputs: &[ProjectInput]) -> Option<Strin
     ];
     if expected.iter().any(|name| !actual.contains_key(name)) {
         return Some("Vue Vite evidence does not record the complete dependency input set".into());
+    }
+    let mut dependencies = BTreeSet::new();
+    if config_dependencies.iter().any(|dependency| {
+        !safe_relative(dependency)
+            || !dependencies.insert(dependency)
+            || !actual.get(dependency.as_str()).is_some_and(Option::is_some)
+    }) {
+        return Some(
+            "Vue Vite evidence has a missing, duplicated, or unfingerprinted config dependency"
+                .into(),
+        );
     }
     None
 }
@@ -441,6 +465,8 @@ fn validate_sfc_receipts(
         .iter()
         .map(|chunk| (chunk.file.as_str(), chunk))
         .collect::<BTreeMap<_, _>>();
+    let mut all_call_ids = BTreeSet::new();
+    let mut consumed_call_ids = BTreeSet::new();
     for (sfc, digest) in artifact.sfc.iter().zip(inventory) {
         if sfc.file != digest.path
             || sfc.source_sha256 != digest.sha256
@@ -457,10 +483,24 @@ fn validate_sfc_receipts(
                 sfc.file
             ));
         }
-        let has_template_call = sfc
+        let inline_calls = sfc
             .calls
             .iter()
-            .any(|call| matches!(call.kind.as_str(), "inline" | "separate"));
+            .filter(|call| call.kind == "inline")
+            .count();
+        let separate_calls = sfc
+            .calls
+            .iter()
+            .filter(|call| call.kind == "separate")
+            .count();
+        let script_calls = sfc
+            .calls
+            .iter()
+            .filter(|call| call.kind == "script")
+            .count();
+        let valid_template_boundary =
+            (inline_calls == 1 && separate_calls == 0 && script_calls == 0)
+                || (inline_calls == 0 && separate_calls == 1 && script_calls <= 1);
         let calls_supported = sfc.calls.iter().all(|call| match call.kind.as_str() {
             "inline" => {
                 call.options["inlineTemplate"] == true
@@ -484,9 +524,11 @@ fn validate_sfc_receipts(
             }
             _ => false,
         });
-        if !has_template_call
+        if !valid_template_boundary
             || sfc.calls.iter().any(|call| {
-                !valid_digest(&call.output_sha256)
+                !valid_digest(&call.call_id)
+                    || !all_call_ids.insert(call.call_id.as_str())
+                    || !valid_digest(&call.output_sha256)
                     || call.path != sfc.file
                     || call.source_sha256 != sfc.source_sha256
             })
@@ -497,39 +539,64 @@ fn validate_sfc_receipts(
                 sfc.file
             ));
         }
-        let compiled_outputs = sfc
+        let calls = sfc
             .calls
             .iter()
-            .map(|call| call.output_sha256.as_str())
-            .collect::<BTreeSet<_>>();
-        let transform_outputs = sfc
-            .vite_transforms
-            .iter()
-            .flat_map(|transform| transform.compiler_output_sha256s.iter().map(String::as_str))
-            .collect::<BTreeSet<_>>();
-        if compiled_outputs != transform_outputs
-            || !sfc.vite_transforms.iter().all(|transform| {
-                valid_digest(&transform.vite_transform_sha256)
-                    && !transform.compiler_output_sha256s.is_empty()
-                    && !transform.module_id.contains('\\')
-                    && chunks.values().any(|chunk| {
-                        chunk.file == sfc.bundle_file
-                            && chunk.sha256 == sfc.bundle_sha256
-                            && chunk
-                                .modules
-                                .iter()
-                                .any(|module| module == &transform.module_id)
-                    })
-            })
-        {
+            .map(|call| (call.call_id.as_str(), call))
+            .collect::<BTreeMap<_, _>>();
+        let mut transform_modules = BTreeSet::new();
+        let Some(bundle) = chunks.get(sfc.bundle_file.as_str()) else {
             return Some(format!(
-                "Vue SFC {} transform receipts do not map to the recorded emitted chunk",
+                "Vue SFC {} references a missing or inconsistent emitted chunk",
+                sfc.file
+            ));
+        };
+        if !valid_digest(&sfc.bundle_sha256) || bundle.sha256 != sfc.bundle_sha256 {
+            return Some(format!(
+                "Vue SFC {} references a missing or inconsistent emitted chunk",
                 sfc.file
             ));
         }
-        if !chunks.contains_key(sfc.bundle_file.as_str()) || !valid_digest(&sfc.bundle_sha256) {
+        let transform_receipts_valid = sfc.vite_transforms.iter().all(|transform| {
+            if !valid_digest(&transform.vite_transform_sha256)
+                || transform.module_id.contains('\\')
+                || !transform_modules.insert(transform.module_id.as_str())
+                || transform.compiler_call_ids.is_empty()
+                || transform.compiler_call_ids.len() != transform.compiler_output_sha256s.len()
+                || !bundle
+                    .modules
+                    .iter()
+                    .any(|module| module == &transform.module_id)
+            {
+                return false;
+            }
+            let separate_template_transform = !transform.module_id.contains('?');
+            let script_transform = transform.module_id.contains("?vue&type=script&");
+            if !separate_template_transform && !script_transform {
+                return false;
+            }
+            transform
+                .compiler_call_ids
+                .iter()
+                .zip(&transform.compiler_output_sha256s)
+                .all(|(call_id, output_sha256)| {
+                    let Some(call) = calls.get(call_id.as_str()) else {
+                        return false;
+                    };
+                    let expected_separate_template_transform = call.kind == "separate";
+                    call.output_sha256 == *output_sha256
+                        && expected_separate_template_transform == separate_template_transform
+                        && consumed_call_ids.insert(call_id.as_str())
+                })
+        });
+        if !transform_receipts_valid
+            || sfc
+                .calls
+                .iter()
+                .any(|call| !consumed_call_ids.contains(call.call_id.as_str()))
+        {
             return Some(format!(
-                "Vue SFC {} references a missing or inconsistent emitted chunk",
+                "Vue SFC {} transform receipts do not map to the recorded emitted chunk",
                 sfc.file
             ));
         }
@@ -545,7 +612,12 @@ fn validate_sfc_receipts(
             ));
         }
     }
-    None
+    (all_call_ids == consumed_call_ids)
+        .then_some(())
+        .map_or_else(
+            || Some("Vue Vite evidence has missing or duplicated compiler call receipts".into()),
+            |_| None,
+        )
 }
 
 fn same_existing_path(left: &Path, right: &Path) -> bool {
@@ -809,6 +881,149 @@ mod tests {
             "verified"
         );
         fs::write(&evidence_path, &saved_evidence).unwrap();
+
+        let config_dependency = artifact["configDependencies"][0].as_str().unwrap();
+        let mut changed = artifact.clone();
+        changed["projectInputs"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|input| input["file"] != config_dependency);
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "removing a listed config dependency from projectInputs must fail closed"
+        );
+
+        let mut changed = artifact.clone();
+        changed["projectInputs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|input| input["file"] == "src/types.d.ts")
+            .unwrap()["sha256"] = serde_json::Value::Null;
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "an imported declaration with a null fingerprint must fail closed"
+        );
+
+        let mut changed = artifact.clone();
+        changed["sfc"][0]["viteTransforms"][0]["compilerCallIds"] = serde_json::json!([]);
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "a missing compiler call receipt must fail closed"
+        );
+
+        let mut changed = artifact.clone();
+        changed["sfc"][0]["viteTransforms"][0]["compilerCallIds"] = serde_json::json!([
+            artifact["sfc"][0]["calls"][0]["callId"],
+            artifact["sfc"][0]["calls"][0]["callId"]
+        ]);
+        changed["sfc"][0]["viteTransforms"][0]["compilerOutputSha256s"] = serde_json::json!([
+            artifact["sfc"][0]["calls"][0]["outputSha256"],
+            artifact["sfc"][0]["calls"][0]["outputSha256"]
+        ]);
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "duplicating a compiler call receipt must fail closed"
+        );
+
+        let mut changed = artifact.clone();
+        let transform = changed["sfc"][0]["viteTransforms"][0].clone();
+        changed["sfc"][0]["viteTransforms"] = serde_json::json!([transform.clone(), transform]);
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "duplicating a Vite transform receipt must fail closed"
+        );
+
+        let mut changed = artifact.clone();
+        changed["sfc"][0]["calls"][0]["options"]["inlineTemplate"] = false.into();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "compiler call kinds inconsistent with invocation options must fail closed"
+        );
+
+        let mut changed = artifact.clone();
+        changed["sfc"][0]["viteTransforms"][0]["moduleId"] =
+            changed["sfc"][1]["viteTransforms"][0]["moduleId"].clone();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "a transform attributed to another SFC must fail closed"
+        );
+
+        let mut changed = artifact.clone();
+        changed["sfc"][0]["viteTransforms"][0]["moduleId"] = format!(
+            "{}?unexpected=script",
+            changed["sfc"][0]["file"].as_str().unwrap()
+        )
+        .into();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "a compiler receipt on an unsupported Vite module identity must fail closed"
+        );
+
+        let mut changed = artifact.clone();
+        changed["sfc"][0]["bundleFile"] = "assets/missing.js".into();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "a replaced bundle reference must fail closed"
+        );
+
+        fs::write(&evidence_path, &saved_evidence).unwrap();
+        let config_dependency_path = project.path().join(config_dependency);
+        let dependency = fs::read(&config_dependency_path).unwrap();
+        fs::write(
+            &config_dependency_path,
+            [dependency.as_slice(), b"\n// changed"].concat(),
+        )
+        .unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "changes to imported configuration dependencies must fail closed"
+        );
+        fs::write(&config_dependency_path, dependency).unwrap();
+        fs::remove_file(&config_dependency_path).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "missing imported configuration dependencies must fail closed"
+        );
+        fs::write(
+            &config_dependency_path,
+            b"export const evidenceDefine = 'pinned-input';\n",
+        )
+        .unwrap();
+
+        let declarations_path = project.path().join("src/types.d.ts");
+        let declarations = fs::read(&declarations_path).unwrap();
+        fs::write(
+            &declarations_path,
+            [declarations.as_slice(), b"// changed\n"].concat(),
+        )
+        .unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "changes to imported compiler declarations must fail closed"
+        );
+        fs::write(&declarations_path, declarations).unwrap();
 
         let config_path = project.path().join("vite.config.mjs");
         let config = fs::read(&config_path).unwrap();

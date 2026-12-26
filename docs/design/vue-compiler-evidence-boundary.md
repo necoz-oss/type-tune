@@ -22,28 +22,37 @@ Type Tune independently checks:
 - The adapter source fingerprint against the version pinned in Type Tune, plus the exact supported
   Vite plugin set.
 - The complete current SFC inventory and each SFC's current bytes.
-- `package.json`, lockfile candidates, the Vite config, and its Vite-reported config dependencies.
+- The current bytes of `package.json`, one supported lockfile, the Vite config, each adapter-listed
+  Vite config dependency, and each adapter-listed compiler file-system read. Every required input
+  has a non-null fingerprint; optional absent lockfile candidates may have null fingerprints.
 - Safe project-relative output paths, current emitted chunk bytes, chunk fingerprints, and module
   membership for each recorded transform.
 - That every inventoried SFC has a supported inline or separate template compiler receipt and
   that compiler output fingerprints are carried by a transform receipt linked to an emitted chunk.
 
-The adapter asserts that the recorded public compiler calls occurred during its Vite build and
-that the listed output fingerprints correspond to those calls and transforms. Type Tune cannot
-independently reproduce those calls without executing project build code. It treats those fields
-as assertions from the pinned adapter, not as facts established by matching hashes alone. The
-adapter source fingerprint is also reported by the adapter, so its authenticity remains within the
-trusted adapter/process boundary. The verified semantics claim therefore depends on the explicit
-trust assumption below.
+The adapter asserts that Vite's `configFileDependencies` inventory is complete, that public
+compiler calls occurred during its Vite build, and that each compiler result was consumed by the
+specific script or template transform recorded beside it. The adapter associates outputs with
+those transform boundaries by the SFC module identity and call kind. Type Tune independently
+checks one-to-one call receipts, call-kind/module consistency, transformed module identity, current
+chunk membership, and current bytes. Matching hashes alone do not prove compiler output consumption.
+Type Tune cannot independently discover a configuration import omitted from both Vite's dependency
+inventory and the artifact, or prove that a project-created artifact really came from Vite, without
+executing arbitrary configuration/plugins or authenticating the build. Such completeness and
+origin are trusted adapter assertions, not independently verified facts. Adapter source identity
+is likewise checked against a pinned digest but is not a signature over the artifact.
 
 ## Trust and limits
 
 The user must opt into and trust the pinned adapter and the Vite configuration that loads it for a
-successful production client build. The build process, adapter code, host, and dependency
-installation are trusted. A project owner able to fabricate the adapter artifact can make false
-adapter assertions; hashes do not authenticate who produced an artifact. Type Tune independently
-rechecks current files and output bytes to reject stale, inconsistent, incomplete, or tampered
-receipts, but it does not provide a signature or defend against a malicious project owner.
+successful production client build. The build process, adapter code, host, dependency installation,
+and Vite-reported config dependency inventory are trusted. Supported evidence is limited to the
+fixed pinned plugin set and build shape; custom compiler filesystems, transforms, delimiters,
+preprocessors, and external compiler inputs are rejected. A project owner able to fabricate the
+artifact can make false adapter assertions; hashes do not authenticate who produced it. Type Tune
+rechecks listed current files and output bytes to reject stale, inconsistent, incomplete, or
+tampered receipts, but it does not prove inventory completeness or defend against a malicious
+project owner.
 
 Type Tune never runs the Vite config or project plugins while scanning, planning, or applying. A
 missing, malformed, unsupported, stale, or incomplete build artifact stays fail closed. The older
