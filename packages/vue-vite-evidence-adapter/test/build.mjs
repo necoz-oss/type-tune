@@ -25,11 +25,10 @@ try {
     }).join('\n');
     await writeFile(path.join(root, 'index.html'), '<div id="app"></div><script type="module" src="/src/type-tune-vite-entry.js"></script>\n');
     await writeFile(path.join(root, 'src/type-tune-vite-entry.js'), `${imports}\nconsole.log(${files.map((_, index) => `Component${index}`).join(', ')});\n`);
-    try { await symlink(path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules'), path.join(root, 'node_modules'), 'junction'); }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    await linkVueRuntime(root);
   } else {
     await mkdir(path.join(root, 'src'));
-    await symlink(path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules'), path.join(root, 'node_modules'), 'junction');
+    await linkVueRuntime(root);
     await writePinnedManifest(root);
     await writePinnedLockfile(root);
     await writeFile(path.join(root, 'index.html'), '<div id="app"></div><script type="module" src="/src/main.js"></script>\n');
@@ -59,6 +58,15 @@ try {
   assert.ok(evidence.sfc.every((item) => item.viteTransforms.length > 0 && item.bundleSha256));
 } finally {
   if (!suppliedRoot) await rm(root, { recursive: true, force: true });
+}
+
+async function linkVueRuntime(projectRoot) {
+  const projectNodeModules = path.join(projectRoot, 'node_modules');
+  await mkdir(projectNodeModules, { recursive: true });
+  const projectVue = path.join(projectNodeModules, 'vue');
+  const adapterVue = path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules/vue');
+  try { await symlink(adapterVue, projectVue, 'junction'); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
 }
 
 async function writePinnedManifest(projectRoot) {
