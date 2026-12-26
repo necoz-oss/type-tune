@@ -169,7 +169,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
         const source = {
           schemaVersion: 1,
           adapter: adapterId,
-          adapterSourceSha256: sha256(readFileSync(fileURLToPath(import.meta.url))),
+          adapterSourceSha256: sha256(readFileSync(fileURLToPath(import.meta.url), 'utf8').replace(/\r\n/g, '\n')),
           versions,
           projectRoot: '.',
           outputDir,
