@@ -1,0 +1,17 @@
+{
+  "name": "@type-tune/vue-vite-evidence-adapter",
+  "version": "1.1.0",
+  "license": "MIT",
+  "repository": "https://github.com/necoz-oss/type-tune",
+  "files": ["src"],
+  "type": "module",
+  "exports": "./src/index.mjs",
+  "scripts": {
+    "test": "node test/build.mjs"
+  },
+  "dependencies": {
+    "@vitejs/plugin-vue": "6.0.2",
+    "vite": "7.2.2",
+    "vue": "3.5.45"
+  }
+}
