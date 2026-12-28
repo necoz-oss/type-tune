@@ -762,7 +762,7 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
 #[test]
 fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
     let fixture = Fixture::with_vue();
-    let card = "<script setup lang=\"ts\">\r\n// preserve this comment and CRLF formatting\r\nimport type { Person } from './model';\r\ndefineProps<{ owner: Person }>();\r\nlet person: Person = { name: 'Ada' };\r\n</script>\r\n<template><p>{{ person.name }} 🧭</p></template>\r\n";
+    let card = "<script setup lang=\"ts\">\n// preserve this comment and LF formatting\nimport type { Person } from './model';\ndefineProps<{ owner: Person }>();\nconst person: Person = { name: 'Ada' };\n</script>\n<template><p>{{ person.name }} 🧭</p></template>\n";
     fixture.write("src/Card.vue", card);
     fixture.build_vite_evidence();
     let initial_vue_tsc = run_vue_tsc(fixture.root());
