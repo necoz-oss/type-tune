@@ -291,24 +291,68 @@ pub(crate) fn top_level_binding_type(
         }
         let mut statement_cursor = statement.walk();
         for declaration in statement.named_children(&mut statement_cursor) {
-            if declaration.kind() != "variable_declarator"
-                || declaration
-                    .child_by_field_name("name")
-                    .and_then(|name| name.utf8_text(source.as_bytes()).ok())
-                    != Some(binding)
-            {
+            if declaration.kind() != "variable_declarator" {
                 continue;
             }
+            let Some(type_node) = declared_binding_type(declaration, source.as_bytes(), binding)
+            else {
+                continue;
+            };
             if found.is_some() {
-                return None;
-            }
-            let annotation = declaration.child_by_field_name("type")?;
-            let type_node = annotation.named_child(0)?;
-            if type_node.kind() != "type_identifier" {
                 return None;
             }
             found = Some(type_node.utf8_text(source.as_bytes()).ok()?.to_owned());
         }
+    }
+    found
+}
+
+fn declared_binding_type<'tree>(
+    declaration: Node<'tree>,
+    source: &'tree [u8],
+    binding: &str,
+) -> Option<Node<'tree>> {
+    let name = declaration.child_by_field_name("name")?;
+    let annotation = declaration.child_by_field_name("type")?;
+    if name.kind() == "identifier" && name.utf8_text(source).ok()? == binding {
+        let type_node = annotation.named_child(0)?;
+        return (type_node.kind() == "type_identifier").then_some(type_node);
+    }
+    if name.kind() != "object_pattern" {
+        return None;
+    }
+    let mut name_cursor = name.walk();
+    let matching_binding = name.named_children(&mut name_cursor).any(|property| {
+        property.kind() == "shorthand_property_identifier_pattern"
+            && property.utf8_text(source).ok() == Some(binding)
+    });
+    if !matching_binding {
+        return None;
+    }
+    let object_type = annotation.named_child(0)?;
+    if object_type.kind() != "object_type" {
+        return None;
+    }
+    let mut type_cursor = object_type.walk();
+    let mut found = None;
+    for property in object_type.named_children(&mut type_cursor) {
+        if property.kind() != "property_signature"
+            || property
+                .child_by_field_name("name")
+                .and_then(|property_name| property_name.utf8_text(source).ok())
+                != Some(binding)
+        {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let type_annotation = property.child_by_field_name("type")?;
+        let type_node = type_annotation.named_child(0)?;
+        if type_node.kind() != "type_identifier" {
+            return None;
+        }
+        found = Some(type_node);
     }
     found
 }
@@ -628,6 +672,16 @@ mod tests {
         assert_eq!(
             top_level_binding_type(script, (0, script.len()), "person"),
             Some("Person".into())
+        );
+
+        let destructured = "import type { Person } from './model';\nconst { person }: { person: Person } = defineProps<{ person: Person }>();";
+        assert_eq!(
+            top_level_binding_type(destructured, (0, destructured.len()), "person"),
+            Some("Person".into())
+        );
+        assert_eq!(
+            top_level_binding_type(destructured, (0, destructured.len()), "other"),
+            None
         );
     }
 
