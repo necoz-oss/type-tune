@@ -242,6 +242,77 @@ pub(crate) fn parse_exact_dialect(
     Ok(Some(parsed_source_from_tree(&tree, source)))
 }
 
+/// Returns the root binding for the supported non-computed `binding.property` expression.
+pub(crate) fn simple_member_access_root(source: &str) -> Option<String> {
+    let tree = parse_tree(source).ok()?;
+    let root = tree.root_node();
+    if root.has_error() || root.named_child_count() != 1 {
+        return None;
+    }
+    let expression = root.named_child(0)?;
+    let member = if expression.kind() == "expression_statement" {
+        expression.named_child(0)?
+    } else {
+        expression
+    };
+    if member.kind() != "member_expression" {
+        return None;
+    }
+    let object = member.child_by_field_name("object")?;
+    let property = member.child_by_field_name("property")?;
+    if object.kind() != "identifier" || property.kind() != "property_identifier" {
+        return None;
+    }
+    Some(object.utf8_text(source.as_bytes()).ok()?.to_owned())
+}
+
+/// Finds a direct top-level variable declaration's simple type annotation inside one script block.
+pub(crate) fn top_level_binding_type(
+    source: &str,
+    script_range: (usize, usize),
+    binding: &str,
+) -> Option<String> {
+    let tree = parse_tree(source).ok()?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut found = None;
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        if statement.start_byte() < script_range.0 || statement.end_byte() > script_range.1 {
+            continue;
+        }
+        if !matches!(
+            statement.kind(),
+            "lexical_declaration" | "variable_declaration"
+        ) {
+            continue;
+        }
+        let mut statement_cursor = statement.walk();
+        for declaration in statement.named_children(&mut statement_cursor) {
+            if declaration.kind() != "variable_declarator"
+                || declaration
+                    .child_by_field_name("name")
+                    .and_then(|name| name.utf8_text(source.as_bytes()).ok())
+                    != Some(binding)
+            {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            let annotation = declaration.child_by_field_name("type")?;
+            let type_node = annotation.named_child(0)?;
+            if type_node.kind() != "type_identifier" {
+                return None;
+            }
+            found = Some(type_node.utf8_text(source.as_bytes()).ok()?.to_owned());
+        }
+    }
+    found
+}
+
 /// Recognize only a static Vue options export with no possible module or JSDoc references.
 pub(crate) fn is_inert_vue_javascript(source: &str) -> Result<bool> {
     let tree = parse_tree_with_dialect(source, TypeScriptDialect::TypeScript)?;
@@ -540,7 +611,25 @@ mod tests {
         ParsedImport, ParsedReExport, has_binding_usage, parse_exported_declarations,
         parse_import_analysis, parse_named_imports, parse_named_re_exports,
         parse_namespace_type_members, parse_source, parse_type_declarations,
+        simple_member_access_root, top_level_binding_type,
     };
+
+    #[test]
+    fn resolves_only_simple_member_expression_roots_and_top_level_binding_types() {
+        assert_eq!(
+            simple_member_access_root("person.name"),
+            Some("person".into())
+        );
+        assert_eq!(simple_member_access_root("person[key]"), None);
+        assert_eq!(simple_member_access_root("person.name()"), None);
+        assert_eq!(simple_member_access_root("person"), None);
+
+        let script = "import type { Person } from './model';\nconst person: Person = { name: 'Ada' };\nfunction nested() { const person: string = ''; return person; }";
+        assert_eq!(
+            top_level_binding_type(script, (0, script.len()), "person"),
+            Some("Person".into())
+        );
+    }
 
     #[test]
     fn treats_typeof_import_as_extractable_type_reference() {

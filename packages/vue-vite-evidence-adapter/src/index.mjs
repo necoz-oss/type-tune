@@ -34,6 +34,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
   if (evidenceFile !== '.type-tune/vue-vite-build-evidence.json') throw new Error('Type Tune evidence path is fixed by the supported integration');
   const calls = [];
   const sfcSources = new Map();
+  const templateAnalyses = new Map();
   const compilerInputs = new Map();
   const transformed = new Map();
   let versions;
@@ -46,7 +47,15 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
     ...compiler,
     parse(source, options) {
       const result = compiler.parse(source, options);
-      sfcSources.set(canonicalPath(options.filename), sha256(source));
+      const template = result.descriptor.template;
+      sfcSources.set(canonicalPath(options.filename), {
+        sourceSha256: sha256(source),
+        templateStartOffset: template ? template.loc.start.offset : null,
+        templateStartByte: template ? byteOffset(source, template.loc.start.offset) : null,
+        templateLengthBytes: template ? Buffer.byteLength(template.content) : null,
+        templateSha256: template ? sha256(template.content) : null,
+        templateSource: template?.content ?? null,
+      });
       return result;
     },
     compileScript(descriptor, options) {
@@ -59,12 +68,26 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
         callId: compilerCallId(callPath, options.inlineTemplate ? 'inline' : 'script', outputSha256, calls),
         path: callPath,
         kind: options.inlineTemplate ? 'inline' : 'script',
-        sourceSha256: sfcSources.get(canonicalPath(descriptor.filename)),
+        sourceSha256: sfcSources.get(canonicalPath(descriptor.filename))?.sourceSha256,
         templateSha256: null,
         options: scriptOptions(options),
         outputSha256,
         outputCode: result.content,
       });
+      if (options.inlineTemplate && descriptor.template) {
+        const analysis = compiler.compileTemplate({
+          ...options.templateOptions,
+          source: descriptor.template.content,
+          filename: descriptor.filename,
+          id: options.id,
+        });
+        if (analysis.errors.length) throw new Error(`Type Tune evidence rejects template AST errors in ${descriptor.filename}`);
+        templateAnalyses.set(callPath, compilerTemplateAnalysis(
+          analysis.ast,
+          sfcSources.get(canonicalPath(descriptor.filename)),
+          descriptor.template.content,
+        ));
+      }
       return result;
     },
     compileTemplate(options) {
@@ -77,12 +100,17 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
         callId: compilerCallId(callPath, 'separate', outputSha256, calls),
         path: callPath,
         kind: 'separate',
-        sourceSha256: sfcSources.get(canonicalPath(options.filename)),
+        sourceSha256: sfcSources.get(canonicalPath(options.filename))?.sourceSha256,
         templateSha256: sha256(options.source),
         options: templateOptions(options),
         outputSha256,
         outputCode: result.code,
       });
+      templateAnalyses.set(callPath, compilerTemplateAnalysis(
+        result.ast,
+        sfcSources.get(canonicalPath(options.filename)),
+        options.source,
+      ));
       return result;
     },
   };
@@ -172,6 +200,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
           return {
             file,
             sourceSha256: entries[0].sourceSha256,
+            templateAnalysis: templateAnalyses.get(file) ?? incompleteTemplateAnalysis(sfcSources.get(id)),
             calls: entries.map(({ outputCode: _outputCode, ...call }) => call),
             viteTransforms: outputRecords.map(([moduleId, output]) => ({
               moduleId,
@@ -219,6 +248,60 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
 
 function readVersion(name, fromProject = require) {
   return fromProject(`${name}/package.json`).version;
+}
+function byteOffset(source, characterOffset) {
+  return Buffer.byteLength(source.slice(0, characterOffset));
+}
+function incompleteTemplateAnalysis(source) {
+  return {
+    templateStartByte: source?.templateStartByte ?? null,
+    templateLengthBytes: source?.templateLengthBytes ?? null,
+    templateSha256: source?.templateSha256 ?? null,
+    complete: false,
+    expressions: [],
+  };
+}
+function compilerTemplateAnalysis(ast, sfc, templateSource) {
+  const analysis = incompleteTemplateAnalysis(sfc);
+  if (!ast || !sfc?.templateSource || sfc.templateSource !== templateSource) return analysis;
+  const expressions = [];
+  function visit(node) {
+    if (node.type === 8) {
+      return node.children.every(child => typeof child === 'string'
+        ? child === ' + '
+        : visit(child));
+    }
+    if (node.type === 0) return node.children.every(visit);
+    if (node.type === 1) {
+      return node.tagType === 0
+        && ['div', 'span', 'p'].includes(node.tag)
+        && node.props.length === 0
+        && node.children.every(visit);
+    }
+    if (node.type === 2 || node.type === 3) return true;
+    if (node.type === 12) return visit(node.content);
+    if (node.type !== 5) return false;
+    const location = node.content?.loc;
+    if (!location) return false;
+    let relativeStart = location.start.offset;
+    let relativeEnd = location.end.offset;
+    if (templateSource.slice(relativeStart, relativeEnd) !== location.source) {
+      relativeStart -= sfc.templateStartOffset;
+      relativeEnd -= sfc.templateStartOffset;
+    }
+    if (relativeStart < 0 || relativeEnd > templateSource.length || relativeEnd <= relativeStart) return false;
+    const source = templateSource.slice(relativeStart, relativeEnd);
+    if (!source || source !== location.source) return false;
+    expressions.push({
+      startByte: sfc.templateStartByte + byteOffset(templateSource, relativeStart),
+      endByte: sfc.templateStartByte + byteOffset(templateSource, relativeEnd),
+      source,
+    });
+    return true;
+  }
+  analysis.complete = ast.children.every(visit);
+  analysis.expressions = expressions.sort((left, right) => left.startByte - right.startByte);
+  return analysis;
 }
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');

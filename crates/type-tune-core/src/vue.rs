@@ -19,6 +19,8 @@ pub(crate) struct AnalyzedSource {
     pub(crate) parsed: ParsedSource,
     /// Inclusive-exclusive byte ranges of supported Vue script bodies in the original file.
     pub(crate) script_ranges: Vec<(usize, usize)>,
+    /// Inclusive-exclusive byte ranges of supported `<script setup lang="ts">` bodies.
+    pub(crate) script_setup_ranges: Vec<(usize, usize)>,
     /// Whether the rewrite pipeline may edit this file.
     pub(crate) role: SourceRole,
     /// Template content that cannot be proven independent of project types.
@@ -48,6 +50,7 @@ pub(crate) fn parse_analysis_source(path: &str, source: &str) -> Result<SourcePa
             path: path.to_owned(),
             parsed: crate::parser::parse_source(source)?,
             script_ranges: Vec::new(),
+            script_setup_ranges: Vec::new(),
             role: SourceRole::WritableTypeScript,
             template_uncertain: false,
             style_uncertain: false,
@@ -72,6 +75,7 @@ pub(crate) fn parse_analysis_source(path: &str, source: &str) -> Result<SourcePa
             embedded,
             dialect,
             script_ranges,
+            script_setup_ranges,
             template_uncertain,
             style_uncertain,
         } => match parse_exact_dialect(&embedded, dialect)? {
@@ -79,6 +83,7 @@ pub(crate) fn parse_analysis_source(path: &str, source: &str) -> Result<SourcePa
                 path: path.to_owned(),
                 parsed,
                 script_ranges,
+                script_setup_ranges,
                 role: SourceRole::ReadOnlyVue,
                 template_uncertain,
                 style_uncertain,
@@ -99,6 +104,7 @@ enum VueExtract {
         embedded: String,
         dialect: TypeScriptDialect,
         script_ranges: Vec<(usize, usize)>,
+        script_setup_ranges: Vec<(usize, usize)>,
         template_uncertain: bool,
         style_uncertain: bool,
     },
@@ -115,6 +121,7 @@ struct ScriptBlock {
     lang: ScriptLang,
     content_start: usize,
     content_end: usize,
+    setup: bool,
 }
 
 enum ScriptLang {
@@ -281,6 +288,11 @@ fn extract_vue_typescript(path: &str, source: &str) -> VueExtract {
         style_uncertain,
         script_ranges: scripts
             .iter()
+            .map(|script| (script.content_start, script.content_end))
+            .collect(),
+        script_setup_ranges: scripts
+            .iter()
+            .filter(|script| script.setup)
             .map(|script| (script.content_start, script.content_end))
             .collect(),
     }
@@ -618,6 +630,7 @@ fn supported_script(
         lang,
         content_start,
         content_end,
+        setup: tag.attributes.iter().any(|(name, _)| name == "setup"),
     })
 }
 
@@ -681,11 +694,63 @@ pub(crate) fn content_analysis_limitation(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TemplateTypeImport {
+    pub module_specifier: String,
+    pub imported_name: String,
+}
+
+pub(crate) fn template_type_imports(
+    file: &AnalyzedSource,
+    source: &str,
+    analysis: &crate::vue_compiler_evidence::VueTemplateAnalysis,
+) -> Option<Vec<TemplateTypeImport>> {
+    if !analysis.complete {
+        return None;
+    }
+    let mut dependencies = Vec::new();
+    for expression in &analysis.expressions {
+        let binding = crate::parser::simple_member_access_root(&expression.source)?;
+        let mut matches = file.script_setup_ranges.iter().filter_map(|(start, end)| {
+            let script = source.get(*start..*end)?;
+            let local_range = (0, script.len());
+            let type_name = crate::parser::top_level_binding_type(script, local_range, &binding)?;
+            let imported = file.parsed.import_analysis.imports.iter().filter(|import| {
+                import.is_type_only
+                    && import.local_name == type_name
+                    && import.statement_start >= *start
+                    && import.statement_end <= *end
+            });
+            let mut imported = imported;
+            let first = imported.next()?;
+            imported.next().is_none().then(|| TemplateTypeImport {
+                module_specifier: first.module_specifier.clone(),
+                imported_name: first.imported_name.clone(),
+            })
+        });
+        let dependency = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        dependencies.push(dependency);
+    }
+    dependencies.sort_by(|left, right| {
+        left.module_specifier
+            .cmp(&right.module_specifier)
+            .then(left.imported_name.cmp(&right.imported_name))
+    });
+    dependencies.dedup();
+    Some(dependencies)
+}
+
 /// Template and preprocessing constraints required by the controlled Vue compiler integration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ControlledCompilerSfc {
     /// Inline template text that the pinned compiler can compile without preprocessing.
-    Compilable { template: String },
+    Compilable {
+        template: String,
+        template_start: Option<usize>,
+    },
     /// The SFC cannot be compiled under the supported integration.
     Unsupported { reason: String },
 }
@@ -699,6 +764,7 @@ pub(crate) fn extract_controlled_compiler_sfc(path: &str, source: &str) -> Contr
     let mut index = if source.starts_with('\u{feff}') { 3 } else { 0 };
     let mut saw_template = false;
     let mut template = String::new();
+    let mut template_start = None;
     while index < bytes.len() {
         index = skip_whitespace(bytes, index);
         if index >= bytes.len() {
@@ -768,10 +834,14 @@ pub(crate) fn extract_controlled_compiler_sfc(path: &str, source: &str) -> Contr
         };
         if tag.name == "template" {
             template = source[tag.open_end..content_end].to_owned();
+            template_start = Some(tag.open_end);
         }
         index = after;
     }
-    ControlledCompilerSfc::Compilable { template }
+    ControlledCompilerSfc::Compilable {
+        template,
+        template_start,
+    }
 }
 
 fn unsupported_controlled_block(path: &str, tag: &StartTag) -> Option<String> {
@@ -1042,13 +1112,13 @@ mod tests {
 
     #[test]
     fn controlled_compiler_extracts_inline_html_templates_and_rejects_preprocessors() {
+        let source =
+            "<script setup lang=\"ts\">const x = 1</script>\n<template><p v-pre>x</p></template>\n";
         assert_eq!(
-            extract_controlled_compiler_sfc(
-                "Card.vue",
-                "<script setup lang=\"ts\">const x = 1</script>\n<template><p v-pre>x</p></template>\n"
-            ),
+            extract_controlled_compiler_sfc("Card.vue", source),
             ControlledCompilerSfc::Compilable {
-                template: "<p v-pre>x</p>".into()
+                template: "<p v-pre>x</p>".into(),
+                template_start: source.find("<p v-pre>")
             }
         );
         match extract_controlled_compiler_sfc("Card.vue", "<template lang=\"pug\">p hi</template>")

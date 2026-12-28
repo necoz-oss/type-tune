@@ -146,10 +146,32 @@ pub struct VueCompilerEvidence {
     /// Per-SFC compilation receipts bound to current template bytes.
     #[serde(default)]
     pub compile_receipts: Vec<VueCompileReceipt>,
+    /// Compiler-AST template mappings from a validated pinned Vite build.
+    #[serde(skip)]
+    pub(crate) template_analysis: Vec<VueTemplateAnalysis>,
     /// Digest binding compiler, options, inventory, invocation, and configuration inputs.
     pub evidence_fingerprint: String,
     /// Deterministic reasons for the current status.
     pub reasons: Vec<String>,
+}
+
+/// A template AST inventory bound to one exact range of an inventoried SFC.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct VueTemplateAnalysis {
+    pub path: String,
+    pub template_start: usize,
+    pub template_length: usize,
+    pub template_sha256: String,
+    pub complete: bool,
+    pub expressions: Vec<VueTemplateExpression>,
+}
+
+/// One compiler-AST interpolation mapped to bytes in its original SFC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VueTemplateExpression {
+    pub start: usize,
+    pub end: usize,
+    pub source: String,
 }
 
 /// Options actually passed to the controlled Vue compiler invocation.

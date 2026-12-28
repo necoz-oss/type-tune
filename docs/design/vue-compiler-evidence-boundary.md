@@ -59,10 +59,22 @@ missing, malformed, unsupported, stale, or incomplete build artifact stays fail 
 standalone compiler profile and Type Tune-controlled replay remain diagnostic only and never set
 `effectiveProjectSemantics` to `verified`.
 
-This boundary does not analyze Vue template expressions or authorize template rewriting. SFCs can
-still receive `unresolvedVueSfc` limitations under Issue #52. Nuxt, Vue 2, custom delimiters,
-preprocessors, custom compiler transforms, SSR, library builds, and other compiler or build tool
-versions remain unsupported.
+Template dependency analysis uses interpolation expression ranges from the compiler AST recorded by
+the adapter. The artifact binds each range to the current SFC with a template byte offset, byte
+length, and digest; Type Tune checks the mapping and the exact expression bytes before using it.
+Offsets are UTF-8 byte offsets, including when Unicode text precedes an interpolation. Template
+expressions are then parsed as TypeScript and resolved through the script setup scope. The verified
+subset is an ordinary interpolation containing a simple noncomputed member expression such as
+`person.name`, where `person` is a top-level script setup binding with an explicit type annotation
+that resolves to one direct type-only import. The imported symbol must resolve to an exported type
+declaration in the project.
+
+Computed access, calls, bare identifiers, directives, components, local or inline type imports,
+shadowed or untyped bindings, ambiguous type resolution, custom delimiters, and other expressions
+remain unresolved. Unsupported markup or an incomplete compiler AST also remains unresolved. Only
+Vite 7.2.2, `@vitejs/plugin-vue` 6.0.2, and Vue 3.5.45 with the pinned adapter and supported build
+shape are verified. Nuxt, Vue 2, preprocessors, custom compiler transforms, SSR, library builds, and
+other compiler or build tool versions remain unsupported.
 
 ## Use
 
@@ -79,7 +91,9 @@ export default {
 
 Run the normal production Vite build before Type Tune scan or plan. The CLI only reads the emitted
 evidence and build outputs. A reviewed plan records the evidence file fingerprint; apply checks it
-again with all bound inputs and outputs before writing.
+again with all bound inputs and outputs before writing. When a `.vue` import changes, apply and
+dry-run run both `tsc --noEmit --project <tsconfig>` and `vue-tsc --noEmit --project <tsconfig>`;
+failed validation rolls back the changed files.
 
 ## Plan freshness
 

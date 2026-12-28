@@ -44,7 +44,7 @@ try {
     await writeFile(path.join(root, 'index.html'), '<div id="app"></div><script type="module" src="/src/main.js"></script>\n');
     await writeFile(path.join(root, 'src/main.js'), "import Inline from './Inline.vue'; import Separate from './Separate.vue'; console.log(Inline, Separate);\n");
     await writeFile(path.join(root, 'src/types.d.ts'), 'export type Person = { name: string };\n');
-    await writeFile(path.join(root, 'src/Inline.vue'), '<script setup lang="ts">import type { Person } from "./types"; defineProps<{ person: Person }>(); const label: string = "inline"</script><template><p>{{ person.name }} {{ label }}</p></template>\n');
+    await writeFile(path.join(root, 'src/Inline.vue'), '<script setup lang="ts">import type { Person } from "./types"; defineProps<{ owner: Person }>(); const person: Person = { name: "Ada" };</script><template><p>🧭 {{ person.name }}</p></template>\n');
     await writeFile(path.join(root, 'src/Separate.vue'), '<script lang="ts">export default { name: "Separate" }</script><template><p>separate</p></template>\n');
   }
   const config = path.join(root, 'vite.config.mjs');
@@ -84,6 +84,9 @@ try {
     assert.deepEqual(evidence.sfc.map((item) => item.file), ['src/Inline.vue', 'src/Separate.vue']);
     assert.ok(evidence.sfc.find((item) => item.file === 'src/Inline.vue').calls.some((call) => call.kind === 'inline'));
     assert.ok(evidence.sfc.find((item) => item.file === 'src/Separate.vue').calls.some((call) => call.kind === 'separate'));
+    assert.deepEqual(evidence.sfc.find((item) => item.file === 'src/Inline.vue').templateAnalysis.expressions.map(expression => expression.source), ['person.name'], JSON.stringify(evidence.sfc.find((item) => item.file === 'src/Inline.vue').templateAnalysis));
+    assert.equal(evidence.sfc.find((item) => item.file === 'src/Inline.vue').templateAnalysis.complete, true);
+    assert.equal(evidence.sfc.find((item) => item.file === 'src/Separate.vue').templateAnalysis.complete, true);
     assert.ok(evidence.configDependencies.includes('vite.input.mjs'));
     assert.ok(evidence.projectInputs.some((input) => input.file === 'src/types.d.ts'));
   }

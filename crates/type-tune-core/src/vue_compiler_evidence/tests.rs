@@ -264,6 +264,7 @@ fn profile_verification_does_not_authorize_effective_semantics() {
             compiler_driver_path: String::new(),
             compiler_invocation: None,
             compile_receipts: Vec::new(),
+            template_analysis: Vec::new(),
             evidence_fingerprint: "fingerprint".into(),
             reasons: vec!["profile only".into()],
         })

@@ -33,9 +33,12 @@ project—without deciding on the developer's behalf that every shared type shou
   It may have one template without attributes containing a single, well-nested tree of selected
   native HTML elements with quoted static `class`, `id`, `title`, `role`, or `aria-label` attributes.
   Template text must be ASCII digits and whitespace, unless the root element has `v-pre`, which
-  makes restricted literal text inert under Vue's custom interpolation delimiters. Plain words without
-  `v-pre` remain unresolved because template dependency completeness is not established by compiler
-  evidence alone.
+  makes restricted literal text inert under Vue's custom interpolation delimiters. With current
+  build-backed evidence from the pinned Vite 7.2.2, `@vitejs/plugin-vue` 6.0.2, and Vue 3.5.45
+  adapter, a supported TypeScript `<script setup>` may additionally use a simple interpolation
+  member expression such as `{{ person.name }}` when its root is a top-level explicitly typed
+  binding resolving to one direct type-only import. Other expressions and bindings remain
+  unresolved because dependency completeness is not established for them.
   The classifier also accepts restricted HTML comments; directives, components, external templates,
   style or custom blocks, and ambiguous markup remain unresolved. Imports, JSDoc, expressions,
   other script options, and mixed-language scripts still block moves project-wide. Components without
