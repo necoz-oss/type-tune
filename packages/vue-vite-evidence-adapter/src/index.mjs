@@ -75,6 +75,12 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
         outputCode: result.content,
       });
       if (options.inlineTemplate && descriptor.template) {
+        // compileScript has already compiled this template internally using the SFC AST,
+        // templateOptions, inline/isTS/binding metadata, and the scoped/CSS settings derived
+        // from the descriptor. This second public compileTemplate call is only an AST replay
+        // for source receipts. The adapter rejects preprocessors, custom transforms, and
+        // non-default delimiters, so the replay sees the same raw template and parser options;
+        // its output is not treated as proof of compileScript codegen semantics.
         const analysis = compiler.compileTemplate({
           ...options.templateOptions,
           source: descriptor.template.content,
@@ -258,6 +264,7 @@ function incompleteTemplateAnalysis(source) {
     templateLengthBytes: source?.templateLengthBytes ?? null,
     templateSha256: source?.templateSha256 ?? null,
     complete: false,
+    expressionCount: 0,
     expressions: [],
   };
 }
@@ -301,6 +308,7 @@ function compilerTemplateAnalysis(ast, sfc, templateSource) {
   }
   analysis.complete = ast.children.every(visit);
   analysis.expressions = expressions.sort((left, right) => left.startByte - right.startByte);
+  analysis.expressionCount = analysis.complete ? analysis.expressions.length : 0;
   return analysis;
 }
 function sha256(value) {
@@ -406,6 +414,9 @@ function assertSupportedScriptOptions(options) {
   const compilerOptions = options?.templateOptions?.compilerOptions ?? {};
   if ((compilerOptions.delimiters ?? ['{{', '}}']).join('\0') !== '{{\0}}') {
     throw new Error('Type Tune evidence requires default template delimiters');
+  }
+  if (options?.templateOptions?.preprocessLang) {
+    throw new Error('Type Tune evidence does not support template preprocessors');
   }
   if (compilerOptions.nodeTransforms?.length || Object.keys(compilerOptions.directiveTransforms ?? {}).length) {
     throw new Error('Type Tune evidence does not support custom compiler transforms');

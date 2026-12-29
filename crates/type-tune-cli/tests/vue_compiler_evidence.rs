@@ -762,7 +762,7 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
 #[test]
 fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
     let fixture = Fixture::with_vue();
-    let card = "<script setup lang=\"ts\">\n// preserve this comment and LF formatting\nimport type { Person } from './model';\nconst { person }: { person: Person } = defineProps<{ person: Person }>();\n</script>\n<template><p>{{ person.name }} 🧭</p></template>\n";
+    let card = "<script setup lang=\"ts\">\n// preserve this comment and LF formatting\nimport type { Person } from './model';\nconst { person }: { person: Person } = defineProps<{ person: Person }>();\n</script>\n<template><p>🧭 {{ person.name }} + {{ person.name }} · {{ person.name }}</p></template>\n";
     fixture.write("src/Card.vue", card);
     fixture.build_vite_evidence();
     let initial_vue_tsc = run_vue_tsc(fixture.root());
@@ -832,9 +832,13 @@ fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
         .find(|sfc| sfc["file"] == "src/Card.vue")
         .unwrap();
     assert_eq!(
-        template_analysis["templateAnalysis"]["expressions"][0]["source"],
-        "person.name"
+        template_analysis["templateAnalysis"]["expressions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
     );
+    assert_eq!(template_analysis["templateAnalysis"]["expressionCount"], 3);
 
     let plan = fixture.run(&[
         "plan",
@@ -909,12 +913,49 @@ fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
         updated_card,
         card.replace("'./model'", &format!("'{module_specifier}'"))
     );
-    assert_eq!(updated_card.matches("{{ person.name }}").count(), 1);
+    assert_eq!(updated_card.matches("{{ person.name }}").count(), 3);
+    assert!(updated_card.contains("🧭 {{ person.name }} + {{ person.name }} · {{ person.name }}"));
     let final_vue_tsc = run_vue_tsc(fixture.root());
     assert!(
         final_vue_tsc.status.success(),
         "{}",
         output_text(&final_vue_tsc)
+    );
+
+    let post_move_scan = fixture.run(&scan_args);
+    assert!(
+        post_move_scan.status.success(),
+        "{}",
+        output_text(&post_move_scan)
+    );
+    let post_move_json: serde_json::Value = serde_json::from_slice(&post_move_scan.stdout).unwrap();
+    assert!(
+        post_move_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["path"] == "src/Card.vue"
+                    && entry["message"].as_str().is_some_and(|message| {
+                        message.contains("project input") || message.contains("stale")
+                    })
+            }),
+        "stale evidence still authorized template analysis: {post_move_json}"
+    );
+
+    fixture.build_vite_evidence();
+    let rebuilt_scan = fixture.run(&scan_args);
+    assert!(
+        rebuilt_scan.status.success(),
+        "{}",
+        output_text(&rebuilt_scan)
+    );
+    let rebuilt_json: serde_json::Value = serde_json::from_slice(&rebuilt_scan.stdout).unwrap();
+    assert!(
+        rebuilt_json["analysisLimitations"]
+            .as_array()
+            .is_none_or(|items| items.is_empty()),
+        "fresh build evidence did not restore supported analysis: {rebuilt_json}"
     );
 
     let model_path = fixture.root().join("src/model.ts");
@@ -967,12 +1008,44 @@ fn pinned_vite_template_analysis_rejects_unsupported_expressions_shadowing_and_m
         "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' }; const key: keyof Person = 'name';</script><template><p>{{ person[key] }}</p></template>\n",
     );
     fixture.write(
+        "src/Compound.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' };</script><template><p>{{ person.name + person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/UnsupportedAfter.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' }; const key: keyof Person = 'name';</script><template><p>{{ person.name }} {{ person[key] }}</p></template>\n",
+    );
+    fixture.write(
+        "src/UnsupportedBefore.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' }; const key: keyof Person = 'name';</script><template><p>{{ person[key] }} {{ person.name }}</p></template>\n",
+    );
+    fixture.write(
         "src/Shadowed.vue",
         "<script setup lang=\"ts\">import type { Person } from './model'; const people: Person[] = [{ name: 'Ada' }];</script><template><p v-for=\"person in people\">{{ person.name }}</p></template>\n",
     );
     fixture.write(
         "src/Missing.vue",
         "<script setup lang=\"ts\">import type { Person } from './missing'; const person: Person = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/other-model.ts",
+        "export type Person = { name: string };\n",
+    );
+    fixture.write(
+        "src/Aliased.vue",
+        "<script setup lang=\"ts\">import type { Person as AliasPerson } from './model'; const person: AliasPerson = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/SameNameOtherModule.vue",
+        "<script setup lang=\"ts\">import type { Person as OtherPerson } from './other-model'; const person: OtherPerson = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/MultipleScripts.vue",
+        "<script lang=\"ts\">import type { Person } from './model';</script><script setup lang=\"ts\">const person: Person = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/NestedBinding.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; function nested() { const person: Person = { name: 'Ada' }; return person; }</script><template><p>{{ person.name }}</p></template>\n",
     );
     fixture.build_vite_evidence();
     let scan = fixture.run(&[
@@ -994,7 +1067,17 @@ fn pinned_vite_template_analysis_rejects_unsupported_expressions_shadowing_and_m
         .collect::<BTreeSet<_>>();
     assert_eq!(
         paths,
-        BTreeSet::from(["src/Computed.vue", "src/Missing.vue", "src/Shadowed.vue"])
+        BTreeSet::from([
+            "src/Compound.vue",
+            "src/Computed.vue",
+            "src/Missing.vue",
+            "src/MultipleScripts.vue",
+            "src/NestedBinding.vue",
+            "src/Shadowed.vue",
+            "src/UnsupportedAfter.vue",
+            "src/UnsupportedBefore.vue",
+        ]),
+        "{result}"
     );
 }
 

@@ -95,6 +95,34 @@ again with all bound inputs and outputs before writing. When a `.vue` import cha
 dry-run run both `tsc --noEmit --project <tsconfig>` and `vue-tsc --noEmit --project <tsconfig>`;
 failed validation rolls back the changed files.
 
+After any successful source change, regenerate build evidence with the supported Vite adapter
+before scanning for another Vue move. The previous evidence is tied to exact source and compiler
+inputs and therefore cannot authorize further Vue analysis after the move. Type Tune does not
+start Vite, load the user's Vite configuration, or refresh evidence automatically.
+
+## Template expression receipts
+
+For inline compilation, `@vitejs/plugin-vue` calls the public `compileScript` API, which compiles
+the inline template internally from the parsed SFC descriptor and its effective template options.
+The adapter then makes a second public `compileTemplate` call over the same raw template source to
+obtain compiler AST locations for expression receipts. This replay is used only for source mapping;
+its generated code is not treated as proof of the earlier `compileScript` code generation. The
+replay is constrained to the pinned adapter configuration: no template preprocessors, custom
+delimiters, custom node/directive transforms, or external template source. With those parser
+inputs fixed, it enumerates the same source expressions; inline/codegen binding metadata and
+scoped-style options do not expand the receipt's authority. Separate template compilation uses
+the AST returned by the actual public `compileTemplate` invocation.
+
+`complete` means the pinned compiler AST walk visited every node in the supported structural
+template subset. The separate `expressionCount` must equal the ordered, non-overlapping expression
+receipts; Rust checks the count and every UTF-8 byte mapping against the exact SFC template before
+using them. The AST adapter fails completeness for unsupported element/directive structures. Even
+with complete AST coverage, Rust resolves only simple `binding.property` expressions whose root is
+a unique top-level script-setup binding with a direct named type annotation and one unambiguous
+type-only import. Computed access, calls, bare identifiers, nested or shadowed bindings, conflicting
+declarations, unresolved imports, and unsupported template syntax remain unresolved. This is a
+restricted syntactic dependency analysis, not TypeScript checker symbol resolution.
+
 ## Plan freshness
 
 Native plans include `vueEvidenceFingerprint` only when the Vite artifact passes every check.

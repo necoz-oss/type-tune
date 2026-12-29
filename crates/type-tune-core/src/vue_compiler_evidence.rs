@@ -163,6 +163,7 @@ pub(crate) struct VueTemplateAnalysis {
     pub template_length: usize,
     pub template_sha256: String,
     pub complete: bool,
+    pub expression_count: usize,
     pub expressions: Vec<VueTemplateExpression>,
 }
 

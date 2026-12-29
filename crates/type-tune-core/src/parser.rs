@@ -294,14 +294,14 @@ pub(crate) fn top_level_binding_type(
             if declaration.kind() != "variable_declarator" {
                 continue;
             }
-            let Some(type_node) = declared_binding_type(declaration, source.as_bytes(), binding)
+            let Some(type_name) = declared_binding_type(declaration, source.as_bytes(), binding)
             else {
                 continue;
             };
             if found.is_some() {
                 return None;
             }
-            found = Some(type_node.utf8_text(source.as_bytes()).ok()?.to_owned());
+            found = Some(type_name?);
         }
     }
     found
@@ -311,12 +311,16 @@ fn declared_binding_type<'tree>(
     declaration: Node<'tree>,
     source: &'tree [u8],
     binding: &str,
-) -> Option<Node<'tree>> {
+) -> Option<Option<String>> {
     let name = declaration.child_by_field_name("name")?;
-    let annotation = declaration.child_by_field_name("type")?;
+    let annotation = declaration.child_by_field_name("type");
     if name.kind() == "identifier" && name.utf8_text(source).ok()? == binding {
-        let type_node = annotation.named_child(0)?;
-        return (type_node.kind() == "type_identifier").then_some(type_node);
+        let type_name = annotation
+            .and_then(|annotation| annotation.named_child(0))
+            .filter(|type_node| type_node.kind() == "type_identifier")
+            .and_then(|type_node| type_node.utf8_text(source).ok())
+            .map(str::to_owned);
+        return Some(type_name);
     }
     if name.kind() != "object_pattern" {
         return None;
@@ -329,9 +333,14 @@ fn declared_binding_type<'tree>(
     if !matching_binding {
         return None;
     }
-    let object_type = annotation.named_child(0)?;
+    let Some(annotation) = annotation else {
+        return Some(None);
+    };
+    let Some(object_type) = annotation.named_child(0) else {
+        return Some(None);
+    };
     if object_type.kind() != "object_type" {
-        return None;
+        return Some(None);
     }
     let mut type_cursor = object_type.walk();
     let mut found = None;
@@ -345,16 +354,20 @@ fn declared_binding_type<'tree>(
             continue;
         }
         if found.is_some() {
-            return None;
+            return Some(None);
         }
-        let type_annotation = property.child_by_field_name("type")?;
-        let type_node = type_annotation.named_child(0)?;
+        let Some(type_annotation) = property.child_by_field_name("type") else {
+            return Some(None);
+        };
+        let Some(type_node) = type_annotation.named_child(0) else {
+            return Some(None);
+        };
         if type_node.kind() != "type_identifier" {
-            return None;
+            return Some(None);
         }
         found = Some(type_node);
     }
-    found
+    Some(found.and_then(|type_node| type_node.utf8_text(source).ok().map(str::to_owned)))
 }
 
 /// Recognize only a static Vue options export with no possible module or JSDoc references.
@@ -681,6 +694,18 @@ mod tests {
         );
         assert_eq!(
             top_level_binding_type(destructured, (0, destructured.len()), "other"),
+            None
+        );
+
+        let ambiguous = "import type { Person } from './model';\nconst person: string = '';\nconst person: Person = { name: 'Ada' };";
+        assert_eq!(
+            top_level_binding_type(ambiguous, (0, ambiguous.len()), "person"),
+            None,
+            "an unsupported declaration must not be skipped in favor of a same-named binding"
+        );
+        let nested_only = "import type { Person } from './model';\nfunction make() { const person: Person = { name: 'Ada' }; return person; }";
+        assert_eq!(
+            top_level_binding_type(nested_only, (0, nested_only.len()), "person"),
             None
         );
     }

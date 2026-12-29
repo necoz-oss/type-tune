@@ -5,7 +5,8 @@ use super::{
     filter_candidates_with_diagnostics, filter_existing_types, filter_ignored_candidates,
     filter_min_referrers, filter_noop_destinations, scan_declarations, scan_file,
     scan_project_files, scan_project_files_with_aliases, scan_tsconfig,
-    scan_tsconfig_with_generated_and_diagnostics, unsupported_dependency_diagnostics,
+    scan_tsconfig_with_generated_and_diagnostics, template_type_dependencies_resolve,
+    unsupported_dependency_diagnostics,
 };
 use crate::model::ImportStrategy;
 use crate::parser::parse_source;
@@ -30,6 +31,62 @@ fn yields_deterministically_ordered_candidates() {
             .collect::<Vec<_>>(),
         ["A", "Z"]
     );
+}
+
+#[test]
+fn resolves_template_type_imports_through_relative_and_configured_alias_modules() {
+    let root = tempfile::tempdir().expect("creates project");
+    fs::create_dir_all(root.path().join("src")).expect("creates src");
+    fs::write(
+        root.path().join("tsconfig.json"),
+        r#"{"compilerOptions":{"baseUrl":".","paths":{"@models/*":["src/*"]}}}"#,
+    )
+    .expect("writes tsconfig");
+    let config = crate::config::load_project_config(&root.path().join("tsconfig.json"))
+        .expect("loads configured aliases");
+    let known_paths =
+        std::collections::HashSet::from(["src/model.ts".to_owned(), "src/other.ts".to_owned()]);
+    let exported_types = BTreeMap::from([
+        (
+            "src/model.ts".to_owned(),
+            std::collections::BTreeSet::from(["Person".to_owned()]),
+        ),
+        (
+            "src/other.ts".to_owned(),
+            std::collections::BTreeSet::from(["Person".to_owned()]),
+        ),
+    ]);
+
+    assert!(template_type_dependencies_resolve(
+        "src/Card.vue",
+        &[crate::vue::TemplateTypeImport {
+            module_specifier: "./model".to_owned(),
+            imported_name: "Person".to_owned(),
+        }],
+        &known_paths,
+        &exported_types,
+        &config,
+    ));
+    assert!(template_type_dependencies_resolve(
+        "src/Card.vue",
+        &[crate::vue::TemplateTypeImport {
+            module_specifier: "@models/model".to_owned(),
+            imported_name: "Person".to_owned(),
+        }],
+        &known_paths,
+        &exported_types,
+        &config,
+    ));
+    assert!(!template_type_dependencies_resolve(
+        "src/Card.vue",
+        &[crate::vue::TemplateTypeImport {
+            module_specifier: "@models/missing".to_owned(),
+            imported_name: "Person".to_owned(),
+        }],
+        &known_paths,
+        &exported_types,
+        &config,
+    ));
 }
 
 #[test]
