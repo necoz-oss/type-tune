@@ -294,53 +294,54 @@ pub(crate) fn top_level_binding_type(
             if declaration.kind() != "variable_declarator" {
                 continue;
             }
-            let Some(type_name) = declared_binding_type(declaration, source.as_bytes(), binding)
-            else {
+            if !declaration_binds_name(declaration, source.as_bytes(), binding) {
                 continue;
-            };
+            }
             if found.is_some() {
                 return None;
             }
-            found = Some(type_name?);
+            found = Some(declared_binding_type(
+                declaration,
+                source.as_bytes(),
+                binding,
+            )?);
         }
     }
     found
+}
+
+fn declaration_binds_name(declaration: Node<'_>, source: &[u8], binding: &str) -> bool {
+    let Some(name) = declaration.child_by_field_name("name") else {
+        return false;
+    };
+    if name.kind() == "identifier" {
+        return name.utf8_text(source).ok() == Some(binding);
+    }
+    if name.kind() != "object_pattern" {
+        return false;
+    }
+    let mut cursor = name.walk();
+    name.named_children(&mut cursor).any(|property| {
+        property.kind() == "shorthand_property_identifier_pattern"
+            && property.utf8_text(source).ok() == Some(binding)
+    })
 }
 
 fn declared_binding_type<'tree>(
     declaration: Node<'tree>,
     source: &'tree [u8],
     binding: &str,
-) -> Option<Option<String>> {
+) -> Option<String> {
     let name = declaration.child_by_field_name("name")?;
     let annotation = declaration.child_by_field_name("type");
-    if name.kind() == "identifier" && name.utf8_text(source).ok()? == binding {
-        let type_name = annotation
-            .and_then(|annotation| annotation.named_child(0))
-            .filter(|type_node| type_node.kind() == "type_identifier")
-            .and_then(|type_node| type_node.utf8_text(source).ok())
-            .map(str::to_owned);
-        return Some(type_name);
+    if name.kind() == "identifier" {
+        let type_node = annotation?.named_child(0)?;
+        return (type_node.kind() == "type_identifier")
+            .then(|| type_node.utf8_text(source).ok().map(str::to_owned))?;
     }
-    if name.kind() != "object_pattern" {
-        return None;
-    }
-    let mut name_cursor = name.walk();
-    let matching_binding = name.named_children(&mut name_cursor).any(|property| {
-        property.kind() == "shorthand_property_identifier_pattern"
-            && property.utf8_text(source).ok() == Some(binding)
-    });
-    if !matching_binding {
-        return None;
-    }
-    let Some(annotation) = annotation else {
-        return Some(None);
-    };
-    let Some(object_type) = annotation.named_child(0) else {
-        return Some(None);
-    };
+    let object_type = annotation?.named_child(0)?;
     if object_type.kind() != "object_type" {
-        return Some(None);
+        return None;
     }
     let mut type_cursor = object_type.walk();
     let mut found = None;
@@ -354,20 +355,15 @@ fn declared_binding_type<'tree>(
             continue;
         }
         if found.is_some() {
-            return Some(None);
+            return None;
         }
-        let Some(type_annotation) = property.child_by_field_name("type") else {
-            return Some(None);
-        };
-        let Some(type_node) = type_annotation.named_child(0) else {
-            return Some(None);
-        };
+        let type_node = property.child_by_field_name("type")?.named_child(0)?;
         if type_node.kind() != "type_identifier" {
-            return Some(None);
+            return None;
         }
         found = Some(type_node);
     }
-    Some(found.and_then(|type_node| type_node.utf8_text(source).ok().map(str::to_owned)))
+    found?.utf8_text(source).ok().map(str::to_owned)
 }
 
 /// Recognize only a static Vue options export with no possible module or JSDoc references.
