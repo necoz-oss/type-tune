@@ -354,6 +354,7 @@ pub(super) fn skeleton(status: &str, reason: &str) -> VueCompilerEvidence {
         compiler_driver_path: String::new(),
         compiler_invocation: None,
         compile_receipts: Vec::new(),
+        template_analysis: Vec::new(),
         evidence_fingerprint: String::new(),
         reasons: vec![reason.into()],
     }

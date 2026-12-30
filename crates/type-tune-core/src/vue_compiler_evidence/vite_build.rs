@@ -11,13 +11,13 @@ use sha2::{Digest, Sha256};
 
 use super::{
     EVIDENCE_DIR, VueCompileReceipt, VueCompilerEvidence, VueCompilerInvocation, VueSfcDigest,
-    evaluate::skeleton, inventory::inventory_vue_sfcs,
+    VueTemplateAnalysis, VueTemplateExpression, evaluate::skeleton, inventory::inventory_vue_sfcs,
 };
 use crate::{Result, hash::sha256};
 
 pub(super) const ADAPTER_ID: &str = "type-tune-vite-vue-public-compiler-v1";
 const ADAPTER_SOURCE_SHA256: &str =
-    "1b3e69842ce14a721adba00d691ae9df4733ab0f5d7a15493989198b671c3e46";
+    "ea7ac74621df3c97c597d3b134ff56b7bc4a7df9bfeaf779a6e14b05801b4751";
 const SUPPORTED_PLUGINS: [&str; 36] = [
     "vite:build-metadata",
     "vite:watch-package-data",
@@ -100,10 +100,30 @@ struct ProjectInput {
 struct Sfc {
     file: String,
     source_sha256: String,
+    template_analysis: TemplateAnalysis,
     calls: Vec<CompilerCall>,
     vite_transforms: Vec<Transform>,
     bundle_file: String,
     bundle_sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemplateAnalysis {
+    template_start_byte: Option<usize>,
+    template_length_bytes: Option<usize>,
+    template_sha256: Option<String>,
+    complete: bool,
+    expression_count: usize,
+    expressions: Vec<TemplateExpression>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemplateExpression {
+    start_byte: usize,
+    end_byte: usize,
+    source: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -274,6 +294,38 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
         preprocessor: "none".into(),
     });
     evidence.compile_receipts = receipts;
+    evidence.template_analysis = artifact
+        .sfc
+        .iter()
+        .map(|sfc| VueTemplateAnalysis {
+            path: sfc.file.clone(),
+            template_start: sfc
+                .template_analysis
+                .template_start_byte
+                .unwrap_or_default(),
+            template_length: sfc
+                .template_analysis
+                .template_length_bytes
+                .unwrap_or_default(),
+            template_sha256: sfc
+                .template_analysis
+                .template_sha256
+                .clone()
+                .unwrap_or_default(),
+            complete: sfc.template_analysis.complete,
+            expression_count: sfc.template_analysis.expression_count,
+            expressions: sfc
+                .template_analysis
+                .expressions
+                .iter()
+                .map(|expression| VueTemplateExpression {
+                    start: expression.start_byte,
+                    end: expression.end_byte,
+                    source: expression.source.clone(),
+                })
+                .collect(),
+        })
+        .collect();
     evidence.evidence_fingerprint = sha256_bytes(&bytes);
     evidence.reasons.clear();
     Ok(evidence)
@@ -477,6 +529,17 @@ fn validate_sfc_receipts(
                 sfc.file
             ));
         }
+        let source = match read_regular_file(&root.join(&sfc.file))
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+        {
+            Some(source) => source,
+            None => return Some(format!("Vue SFC {} is not valid UTF-8", sfc.file)),
+        };
+        if let Some(reason) = validate_template_analysis(&sfc.file, &source, &sfc.template_analysis)
+        {
+            return Some(reason);
+        }
         if sfc.calls.is_empty() || sfc.vite_transforms.is_empty() {
             return Some(format!(
                 "Vue SFC {} has incomplete compiler or Vite transform evidence",
@@ -618,6 +681,72 @@ fn validate_sfc_receipts(
             || Some("Vue Vite evidence has missing or duplicated compiler call receipts".into()),
             |_| None,
         )
+}
+
+fn validate_template_analysis(
+    path: &str,
+    source: &str,
+    analysis: &TemplateAnalysis,
+) -> Option<String> {
+    let crate::vue::ControlledCompilerSfc::Compilable {
+        template,
+        template_start,
+    } = crate::vue::extract_controlled_compiler_sfc(path, source)
+    else {
+        return Some(format!(
+            "Vue SFC {path} cannot be mapped to its compiler template"
+        ));
+    };
+    let Some(template_start) = template_start else {
+        return (analysis.complete
+            || analysis.template_start_byte.is_some()
+            || analysis.template_length_bytes.is_some()
+            || analysis.template_sha256.is_some()
+            || !analysis.expressions.is_empty())
+        .then(|| format!("Vue SFC {path} has inconsistent evidence for a missing template"));
+    };
+    let template_length = template.len();
+    let template_end = template_start.checked_add(template_length)?;
+    if analysis.template_start_byte != Some(template_start)
+        || analysis.template_length_bytes != Some(template_length)
+        || analysis.template_sha256.as_deref() != Some(sha256(&template).as_str())
+        || source.get(template_start..template_end) != Some(template.as_str())
+    {
+        return Some(format!(
+            "Vue SFC {path} template compiler source mapping is stale or incorrect"
+        ));
+    }
+    if analysis.complete && analysis.expression_count != analysis.expressions.len() {
+        return Some(format!(
+            "Vue SFC {path} template AST expression receipts are incomplete"
+        ));
+    }
+    let mut previous_end = template_start;
+    for expression in &analysis.expressions {
+        if expression.start_byte < template_start
+            || expression.end_byte <= expression.start_byte
+            || expression.end_byte > template_end
+            || expression.start_byte < previous_end
+            || source.get(expression.start_byte..expression.end_byte)
+                != Some(expression.source.as_str())
+        {
+            return Some(format!(
+                "Vue SFC {path} template expression has an incorrect source mapping"
+            ));
+        }
+        previous_end = expression.end_byte;
+    }
+    if !analysis.complete && (!analysis.expressions.is_empty() || analysis.expression_count != 0) {
+        return Some(format!(
+            "Vue SFC {path} has receipts for an incomplete template AST"
+        ));
+    }
+    if analysis.complete && analysis.expressions.is_empty() && template.contains("{{") {
+        return Some(format!(
+            "Vue SFC {path} template AST omitted an interpolation"
+        ));
+    }
+    None
 }
 
 fn same_existing_path(left: &Path, right: &Path) -> bool {
@@ -793,6 +922,10 @@ mod tests {
         let evidence_path = project.path().join(EVIDENCE_DIR).join(BUILD_EVIDENCE_FILE);
         let saved_evidence = fs::read(&evidence_path).unwrap();
         let artifact: serde_json::Value = serde_json::from_slice(&saved_evidence).unwrap();
+        assert_eq!(
+            artifact["sfc"][0]["templateAnalysis"]["expressions"][0]["source"],
+            "person.name"
+        );
         let output_dir = artifact["outputDir"].as_str().unwrap();
         let chunk = artifact["chunks"][0]["file"].as_str().unwrap();
         let chunk_path = project.path().join(output_dir).join(chunk);
@@ -807,6 +940,94 @@ mod tests {
         assert_ne!(
             evidence(project.path()).effective_project_semantics,
             "verified"
+        );
+        fs::write(&evidence_path, &saved_evidence).unwrap();
+
+        let mut changed = artifact.clone();
+        changed["sfc"][0]["templateAnalysis"]["expressions"][0]["startByte"] = (artifact["sfc"][0]
+            ["templateAnalysis"]["expressions"][0]["startByte"]
+            .as_u64()
+            .unwrap()
+            + 1)
+        .into();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        let mapping_error = evidence(project.path());
+        assert_ne!(mapping_error.effective_project_semantics, "verified");
+        assert!(
+            mapping_error
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("incorrect source mapping"))
+        );
+        fs::write(&evidence_path, &saved_evidence).unwrap();
+
+        let mut changed = artifact.clone();
+        changed["sfc"][0]["templateAnalysis"]["expressions"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        let missing_receipt = evidence(project.path());
+        assert_ne!(missing_receipt.effective_project_semantics, "verified");
+        assert!(
+            missing_receipt
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("receipts are incomplete"))
+        );
+        fs::write(&evidence_path, &saved_evidence).unwrap();
+
+        let mut changed = artifact.clone();
+        let expressions = changed["sfc"][0]["templateAnalysis"]["expressions"]
+            .as_array_mut()
+            .unwrap();
+        expressions.swap(0, 1);
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        let ordered_receipts = evidence(project.path());
+        assert_ne!(ordered_receipts.effective_project_semantics, "verified");
+        assert!(
+            ordered_receipts
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("incorrect source mapping"))
+        );
+        fs::write(&evidence_path, &saved_evidence).unwrap();
+
+        let mut changed = artifact.clone();
+        let expressions = changed["sfc"][0]["templateAnalysis"]["expressions"]
+            .as_array_mut()
+            .unwrap();
+        expressions[1] = expressions[0].clone();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        let duplicate_receipt = evidence(project.path());
+        assert_ne!(duplicate_receipt.effective_project_semantics, "verified");
+        assert!(
+            duplicate_receipt
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("incorrect source mapping"))
+        );
+        fs::write(&evidence_path, &saved_evidence).unwrap();
+
+        let mut changed = artifact.clone();
+        let expressions = changed["sfc"][0]["templateAnalysis"]["expressions"]
+            .as_array_mut()
+            .unwrap();
+        let first = expressions[0].clone();
+        let first_start = first["startByte"].as_u64().unwrap() as usize;
+        let first_end = first["endByte"].as_u64().unwrap() as usize;
+        let first_source = first["source"].as_str().unwrap();
+        expressions[1]["startByte"] = (first_start + 1).into();
+        expressions[1]["endByte"] = first_end.into();
+        expressions[1]["source"] = first_source[1..].into();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        let overlapping_receipt = evidence(project.path());
+        assert_ne!(overlapping_receipt.effective_project_semantics, "verified");
+        assert!(
+            overlapping_receipt
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("incorrect source mapping"))
         );
         fs::write(&evidence_path, &saved_evidence).unwrap();
 

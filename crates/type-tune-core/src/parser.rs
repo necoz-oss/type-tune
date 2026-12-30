@@ -242,6 +242,130 @@ pub(crate) fn parse_exact_dialect(
     Ok(Some(parsed_source_from_tree(&tree, source)))
 }
 
+/// Returns the root binding for the supported non-computed `binding.property` expression.
+pub(crate) fn simple_member_access_root(source: &str) -> Option<String> {
+    let tree = parse_tree(source).ok()?;
+    let root = tree.root_node();
+    if root.has_error() || root.named_child_count() != 1 {
+        return None;
+    }
+    let expression = root.named_child(0)?;
+    let member = if expression.kind() == "expression_statement" {
+        expression.named_child(0)?
+    } else {
+        expression
+    };
+    if member.kind() != "member_expression" {
+        return None;
+    }
+    let object = member.child_by_field_name("object")?;
+    let property = member.child_by_field_name("property")?;
+    if object.kind() != "identifier" || property.kind() != "property_identifier" {
+        return None;
+    }
+    Some(object.utf8_text(source.as_bytes()).ok()?.to_owned())
+}
+
+/// Finds a direct top-level variable declaration's simple type annotation inside one script block.
+pub(crate) fn top_level_binding_type(
+    source: &str,
+    script_range: (usize, usize),
+    binding: &str,
+) -> Option<String> {
+    let tree = parse_tree(source).ok()?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut found = None;
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        if statement.start_byte() < script_range.0 || statement.end_byte() > script_range.1 {
+            continue;
+        }
+        if !matches!(
+            statement.kind(),
+            "lexical_declaration" | "variable_declaration"
+        ) {
+            continue;
+        }
+        let mut statement_cursor = statement.walk();
+        for declaration in statement.named_children(&mut statement_cursor) {
+            if declaration.kind() != "variable_declarator" {
+                continue;
+            }
+            if !declaration_binds_name(declaration, source.as_bytes(), binding) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(declared_binding_type(
+                declaration,
+                source.as_bytes(),
+                binding,
+            )?);
+        }
+    }
+    found
+}
+
+fn declaration_binds_name(declaration: Node<'_>, source: &[u8], binding: &str) -> bool {
+    let Some(name) = declaration.child_by_field_name("name") else {
+        return false;
+    };
+    if name.kind() == "identifier" {
+        return name.utf8_text(source).ok() == Some(binding);
+    }
+    if name.kind() != "object_pattern" {
+        return false;
+    }
+    let mut cursor = name.walk();
+    name.named_children(&mut cursor).any(|property| {
+        property.kind() == "shorthand_property_identifier_pattern"
+            && property.utf8_text(source).ok() == Some(binding)
+    })
+}
+
+fn declared_binding_type<'tree>(
+    declaration: Node<'tree>,
+    source: &'tree [u8],
+    binding: &str,
+) -> Option<String> {
+    let name = declaration.child_by_field_name("name")?;
+    let annotation = declaration.child_by_field_name("type");
+    if name.kind() == "identifier" {
+        let type_node = annotation?.named_child(0)?;
+        return (type_node.kind() == "type_identifier")
+            .then(|| type_node.utf8_text(source).ok().map(str::to_owned))?;
+    }
+    let object_type = annotation?.named_child(0)?;
+    if object_type.kind() != "object_type" {
+        return None;
+    }
+    let mut type_cursor = object_type.walk();
+    let mut found = None;
+    for property in object_type.named_children(&mut type_cursor) {
+        if property.kind() != "property_signature"
+            || property
+                .child_by_field_name("name")
+                .and_then(|property_name| property_name.utf8_text(source).ok())
+                != Some(binding)
+        {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let type_node = property.child_by_field_name("type")?.named_child(0)?;
+        if type_node.kind() != "type_identifier" {
+            return None;
+        }
+        found = Some(type_node);
+    }
+    found?.utf8_text(source).ok().map(str::to_owned)
+}
+
 /// Recognize only a static Vue options export with no possible module or JSDoc references.
 pub(crate) fn is_inert_vue_javascript(source: &str) -> Result<bool> {
     let tree = parse_tree_with_dialect(source, TypeScriptDialect::TypeScript)?;
@@ -540,7 +664,47 @@ mod tests {
         ParsedImport, ParsedReExport, has_binding_usage, parse_exported_declarations,
         parse_import_analysis, parse_named_imports, parse_named_re_exports,
         parse_namespace_type_members, parse_source, parse_type_declarations,
+        simple_member_access_root, top_level_binding_type,
     };
+
+    #[test]
+    fn resolves_only_simple_member_expression_roots_and_top_level_binding_types() {
+        assert_eq!(
+            simple_member_access_root("person.name"),
+            Some("person".into())
+        );
+        assert_eq!(simple_member_access_root("person[key]"), None);
+        assert_eq!(simple_member_access_root("person.name()"), None);
+        assert_eq!(simple_member_access_root("person"), None);
+
+        let script = "import type { Person } from './model';\nconst person: Person = { name: 'Ada' };\nfunction nested() { const person: string = ''; return person; }";
+        assert_eq!(
+            top_level_binding_type(script, (0, script.len()), "person"),
+            Some("Person".into())
+        );
+
+        let destructured = "import type { Person } from './model';\nconst { person }: { person: Person } = defineProps<{ person: Person }>();";
+        assert_eq!(
+            top_level_binding_type(destructured, (0, destructured.len()), "person"),
+            Some("Person".into())
+        );
+        assert_eq!(
+            top_level_binding_type(destructured, (0, destructured.len()), "other"),
+            None
+        );
+
+        let ambiguous = "import type { Person } from './model';\nconst person: string = '';\nconst person: Person = { name: 'Ada' };";
+        assert_eq!(
+            top_level_binding_type(ambiguous, (0, ambiguous.len()), "person"),
+            None,
+            "an unsupported declaration must not be skipped in favor of a same-named binding"
+        );
+        let nested_only = "import type { Person } from './model';\nfunction make() { const person: Person = { name: 'Ada' }; return person; }";
+        assert_eq!(
+            top_level_binding_type(nested_only, (0, nested_only.len()), "person"),
+            None
+        );
+    }
 
     #[test]
     fn treats_typeof_import_as_extractable_type_reference() {

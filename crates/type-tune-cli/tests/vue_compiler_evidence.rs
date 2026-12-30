@@ -166,6 +166,40 @@ impl Fixture {
             .output()
             .unwrap();
         assert!(result.status.success(), "{}", output_text(&result));
+        install_local_compiler_shim(
+            self.root(),
+            "tsc",
+            &repo.join("node_modules/typescript/bin/tsc"),
+        );
+        install_local_compiler_shim(
+            self.root(),
+            "vue-tsc",
+            &repo.join("node_modules/vue-tsc/bin/vue-tsc.js"),
+        );
+    }
+}
+
+fn install_local_compiler_shim(project: &Path, name: &str, script: &Path) {
+    let bin = project.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = bin.join(if cfg!(windows) {
+        format!("{name}.cmd")
+    } else {
+        name.to_owned()
+    });
+    let script = script.to_string_lossy();
+    let body = if cfg!(windows) {
+        format!("@echo off\r\nnode \"{script}\" %*\r\n")
+    } else {
+        format!("#!/bin/sh\nexec node '{script}' \"$@\"\n")
+    };
+    fs::write(&path, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).unwrap();
     }
 }
 
@@ -175,6 +209,19 @@ fn output_text(output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
+}
+
+fn run_vue_tsc(project: &Path) -> Output {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    Command::new("node")
+        .current_dir(project)
+        .arg(repo.join("node_modules/vue-tsc/bin/vue-tsc.js"))
+        .args(["--noEmit", "--project", "tsconfig.json"])
+        .output()
+        .unwrap()
 }
 
 fn snapshot(
@@ -267,7 +314,7 @@ fn established_profile_stays_fail_closed_for_effective_semantics() {
     );
     assert_eq!(first_evidence["effectiveProjectSemantics"], "unverified");
 
-    let scan = fixture.run(&[
+    let scan_args = [
         "scan",
         "--project",
         "tsconfig.json",
@@ -275,8 +322,14 @@ fn established_profile_stays_fail_closed_for_effective_semantics() {
         "json",
         "--min-referrers",
         "2",
-    ]);
+    ];
+    let scan = fixture.run(&scan_args);
     assert!(scan.status.success(), "{}", output_text(&scan));
+    let repeated_scan = fixture.run(&scan_args);
+    assert_eq!(
+        scan.stdout, repeated_scan.stdout,
+        "scan output is not deterministic"
+    );
     let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
     assert!(
         scan_json["analysisLimitations"]
@@ -709,11 +762,15 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
 #[test]
 fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
     let fixture = Fixture::with_vue();
-    fixture.write(
-        "src/Card.vue",
-        "<script setup lang=\"ts\">\nimport type { Person } from './model';\ndefineProps<{ person: Person }>();\n</script>\n<template><p>Person card</p></template>\n",
-    );
+    let card = "<script setup lang=\"ts\">\n// preserve this comment and LF formatting\nimport type { Person } from './model';\nconst { person }: { person: Person } = defineProps<{ person: Person }>();\n</script>\n<template><p>🧭 {{ person.name }} + {{ person.name }} · {{ person.name }}</p></template>\n";
+    fixture.write("src/Card.vue", card);
     fixture.build_vite_evidence();
+    let initial_vue_tsc = run_vue_tsc(fixture.root());
+    assert!(
+        initial_vue_tsc.status.success(),
+        "{}",
+        output_text(&initial_vue_tsc)
+    );
     let built_evidence: serde_json::Value = serde_json::from_slice(
         &fs::read(
             fixture
@@ -731,7 +788,7 @@ fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
             .any(|input| input["file"] == "src/model.ts")
     );
 
-    let scan = fixture.run(&[
+    let scan_args = [
         "scan",
         "--project",
         "tsconfig.json",
@@ -739,17 +796,49 @@ fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
         "json",
         "--min-referrers",
         "2",
-    ]);
+    ];
+    let scan = fixture.run(&scan_args);
     assert!(scan.status.success(), "{}", output_text(&scan));
+    let repeated_scan = fixture.run(&scan_args);
+    assert_eq!(
+        scan.stdout, repeated_scan.stdout,
+        "scan output is not deterministic"
+    );
     let scan_json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
     assert!(
         scan_json["analysisLimitations"]
             .as_array()
+            .is_none_or(|limitations| limitations.is_empty()),
+        "{scan_json}"
+    );
+    let person = scan_json["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["symbolName"] == "Person")
+        .expect("template-bound Person candidate");
+    assert_eq!(person["referrerCount"], 3, "{person}");
+    assert!(
+        person["readonlyReferrers"]
+            .as_array()
             .unwrap()
             .iter()
-            .any(|entry| { entry["reason"] == "unresolvedVueSfc" }),
-        "Issue #51 must not enable Issue #52 template analysis: {scan_json}"
+            .any(|entry| { entry["path"] == "src/Card.vue" })
     );
+    let template_analysis = built_evidence["sfc"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sfc| sfc["file"] == "src/Card.vue")
+        .unwrap();
+    assert_eq!(
+        template_analysis["templateAnalysis"]["expressions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(template_analysis["templateAnalysis"]["expressionCount"], 3);
 
     let plan = fixture.run(&[
         "plan",
@@ -771,6 +860,103 @@ fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
         .as_str()
         .expect("verified build evidence is bound to the reviewed plan");
     assert_eq!(fingerprint.len(), 64);
+
+    fixture.write("src/broken.ts", "export const broken: string = 42;\n");
+    let before_failed_apply = snapshot(fixture.root());
+    let failed_apply = fixture.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
+    assert!(
+        !failed_apply.status.success(),
+        "{}",
+        output_text(&failed_apply)
+    );
+    assert_eq!(
+        snapshot(fixture.root()),
+        before_failed_apply,
+        "compiler failure did not roll back"
+    );
+    fs::remove_file(fixture.root().join("src/broken.ts")).unwrap();
+
+    let before_dry_run = snapshot(fixture.root());
+    let dry_run = fixture.run(&[
+        "apply",
+        "--plan",
+        "plan.json",
+        "--markdown",
+        "plan.md",
+        "--dry-run",
+    ]);
+    assert!(dry_run.status.success(), "{}", output_text(&dry_run));
+    assert_eq!(
+        snapshot(fixture.root()),
+        before_dry_run,
+        "dry-run changed project files"
+    );
+    let apply = fixture.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
+    assert!(apply.status.success(), "{}", output_text(&apply));
+    let plan_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.root().join("plan.json")).unwrap()).unwrap();
+    let candidate = plan_json["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["candidate"]["symbolName"] == "Person")
+        .expect("planned Person move");
+    let strategy = candidate["candidate"]["vueScriptStrategies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|strategy| strategy["referrerPath"] == "src/Card.vue")
+        .expect("Vue script import strategy");
+    let module_specifier = strategy["strategy"]["moduleSpecifier"].as_str().unwrap();
+    let updated_card = fs::read_to_string(fixture.root().join("src/Card.vue")).unwrap();
+    assert_eq!(
+        updated_card,
+        card.replace("'./model'", &format!("'{module_specifier}'"))
+    );
+    assert_eq!(updated_card.matches("{{ person.name }}").count(), 3);
+    assert!(updated_card.contains("🧭 {{ person.name }} + {{ person.name }} · {{ person.name }}"));
+    let final_vue_tsc = run_vue_tsc(fixture.root());
+    assert!(
+        final_vue_tsc.status.success(),
+        "{}",
+        output_text(&final_vue_tsc)
+    );
+
+    let post_move_scan = fixture.run(&scan_args);
+    assert!(
+        post_move_scan.status.success(),
+        "{}",
+        output_text(&post_move_scan)
+    );
+    let post_move_json: serde_json::Value = serde_json::from_slice(&post_move_scan.stdout).unwrap();
+    assert!(
+        post_move_json["analysisLimitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["path"] == "src/Card.vue"
+                    && entry["message"].as_str().is_some_and(|message| {
+                        message.contains("project input") || message.contains("stale")
+                    })
+            }),
+        "stale evidence still authorized template analysis: {post_move_json}"
+    );
+
+    fixture.build_vite_evidence();
+    let rebuilt_scan = fixture.run(&scan_args);
+    assert!(
+        rebuilt_scan.status.success(),
+        "{}",
+        output_text(&rebuilt_scan)
+    );
+    let rebuilt_json: serde_json::Value = serde_json::from_slice(&rebuilt_scan.stdout).unwrap();
+    assert!(
+        rebuilt_json["analysisLimitations"]
+            .as_array()
+            .is_none_or(|items| items.is_empty()),
+        "fresh build evidence did not restore supported analysis: {rebuilt_json}"
+    );
 
     let model_path = fixture.root().join("src/model.ts");
     let model = fs::read(&model_path).unwrap();
@@ -808,6 +994,91 @@ fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
         assert!(output_text(&apply).contains("Stale Vue compiler evidence"));
         assert_eq!(snapshot(fixture.root()), before_apply);
     }
+}
+
+#[test]
+fn pinned_vite_template_analysis_rejects_unsupported_expressions_shadowing_and_missing_imports() {
+    let fixture = Fixture::with_vue();
+    fixture.write(
+        "src/Card.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' };</script><template><p>🧭 {{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/Computed.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' }; const key: keyof Person = 'name';</script><template><p>{{ person[key] }}</p></template>\n",
+    );
+    fixture.write(
+        "src/Compound.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' };</script><template><p>{{ person.name + person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/UnsupportedAfter.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' }; const key: keyof Person = 'name';</script><template><p>{{ person.name }} {{ person[key] }}</p></template>\n",
+    );
+    fixture.write(
+        "src/UnsupportedBefore.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' }; const key: keyof Person = 'name';</script><template><p>{{ person[key] }} {{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/Shadowed.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; const people: Person[] = [{ name: 'Ada' }];</script><template><p v-for=\"person in people\">{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/Missing.vue",
+        "<script setup lang=\"ts\">import type { Person } from './missing'; const person: Person = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/other-model.ts",
+        "export type Person = { name: string };\n",
+    );
+    fixture.write(
+        "src/Aliased.vue",
+        "<script setup lang=\"ts\">import type { Person as AliasPerson } from './model'; const person: AliasPerson = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/SameNameOtherModule.vue",
+        "<script setup lang=\"ts\">import type { Person as OtherPerson } from './other-model'; const person: OtherPerson = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/MultipleScripts.vue",
+        "<script lang=\"ts\">import type { Person } from './model';</script><script setup lang=\"ts\">const person: Person = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.write(
+        "src/NestedBinding.vue",
+        "<script setup lang=\"ts\">import type { Person } from './model'; function nested() { const person: Person = { name: 'Ada' }; return person; }</script><template><p>{{ person.name }}</p></template>\n",
+    );
+    fixture.build_vite_evidence();
+    let scan = fixture.run(&[
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ]);
+    assert!(scan.status.success(), "{}", output_text(&scan));
+    let result: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let paths = result["analysisLimitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        paths,
+        BTreeSet::from([
+            "src/Compound.vue",
+            "src/Computed.vue",
+            "src/Missing.vue",
+            "src/MultipleScripts.vue",
+            "src/NestedBinding.vue",
+            "src/Shadowed.vue",
+            "src/UnsupportedAfter.vue",
+            "src/UnsupportedBefore.vue",
+        ]),
+        "{result}"
+    );
 }
 
 #[test]

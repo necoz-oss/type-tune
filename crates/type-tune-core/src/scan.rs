@@ -1,6 +1,9 @@
 //! Native candidate scanning built on the TypeScript parser.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use crate::{
     Result, TypeTuneError,
@@ -101,10 +104,12 @@ pub fn scan_tsconfig_with_generated(
 ///
 /// Returns an error when the configuration, discovery, or source reading fails.
 pub fn scan_tsconfig_project(tsconfig_path: &Path, include_generated: bool) -> Result<ProjectScan> {
-    let project = parse_native_project(tsconfig_path, include_generated)?;
+    let mut project = parse_native_project(tsconfig_path, include_generated)?;
     let (limitations, vue_evidence_fingerprint) = apply_vue_compiler_evidence(
         &project.config.project_root,
         &project.files,
+        &project.config,
+        &mut project.parsed.analyzed,
         project.parsed.limitations,
     )?;
     let candidates = scan_parsed_project_files_with_aliases(
@@ -154,10 +159,12 @@ pub fn scan_tsconfig_with_generated_and_diagnostics(
     tsconfig_path: &Path,
     include_generated: bool,
 ) -> Result<(Vec<Candidate>, Vec<ScanDiagnostic>, Option<String>)> {
-    let project = parse_native_project(tsconfig_path, include_generated)?;
+    let mut project = parse_native_project(tsconfig_path, include_generated)?;
     let (limitations, vue_evidence_fingerprint) = apply_vue_compiler_evidence(
         &project.config.project_root,
         &project.files,
+        &project.config,
+        &mut project.parsed.analyzed,
         project.parsed.limitations,
     )?;
     let writable = writable_sources(&project.parsed.analyzed);
@@ -181,6 +188,8 @@ pub fn scan_tsconfig_with_generated_and_diagnostics(
 fn apply_vue_compiler_evidence(
     project_root: &Path,
     files: &[(String, String)],
+    config: &crate::config::ProjectConfig,
+    analyzed: &mut [vue::AnalyzedSource],
     mut limitations: Vec<AnalysisLimitation>,
 ) -> Result<(Vec<AnalysisLimitation>, Option<String>)> {
     let vue_paths = files
@@ -195,6 +204,73 @@ fn apply_vue_compiler_evidence(
     if let Some(fingerprint) =
         crate::vue_compiler_evidence::verified_evidence_fingerprint(&evidence)
     {
+        let sources = files
+            .iter()
+            .map(|(path, source)| (path, source))
+            .collect::<BTreeMap<_, _>>();
+        let known_paths = analyzed
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<std::collections::HashSet<_>>();
+        let exported_types = analyzed
+            .iter()
+            .map(|file| {
+                (
+                    file.path.clone(),
+                    file.parsed
+                        .declarations
+                        .iter()
+                        .filter(|declaration| declaration.is_exported)
+                        .map(|declaration| declaration.symbol_name.clone())
+                        .collect::<BTreeSet<_>>(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut resolved = BTreeSet::new();
+        for file in analyzed.iter_mut().filter(|file| file.template_uncertain) {
+            let Some(source) = sources.get(&file.path) else {
+                continue;
+            };
+            let Some(template) = evidence
+                .template_analysis
+                .iter()
+                .find(|template| template.path == file.path)
+            else {
+                continue;
+            };
+            let Some(dependencies) = vue::template_type_imports(file, source, template) else {
+                continue;
+            };
+            if !template_type_dependencies_resolve(
+                &file.path,
+                &dependencies,
+                &known_paths,
+                &exported_types,
+                config,
+            ) {
+                continue;
+            }
+            {
+                file.template_uncertain = false;
+                resolved.insert(file.path.clone());
+            }
+        }
+        if !resolved.is_empty() {
+            limitations.retain(|limitation| {
+                !resolved.contains(&limitation.path)
+                    || !limitation
+                        .message
+                        .contains("could not be analyzed: its template")
+            });
+            for file in analyzed
+                .iter()
+                .filter(|file| resolved.contains(&file.path) && file.style_uncertain)
+            {
+                limitations.push(vue::content_analysis_limitation(&file.path, false, true));
+            }
+            limitations.sort();
+            limitations.dedup();
+        }
         return Ok((limitations, Some(fingerprint.to_owned())));
     }
     let anchor = vue_paths[0];
@@ -204,6 +280,40 @@ fn apply_vue_compiler_evidence(
     limitations.sort();
     limitations.dedup();
     Ok((limitations, None))
+}
+
+fn template_type_dependencies_resolve(
+    referrer_path: &str,
+    dependencies: &[vue::TemplateTypeImport],
+    known_paths: &std::collections::HashSet<String>,
+    exported_types: &BTreeMap<String, BTreeSet<String>>,
+    config: &crate::config::ProjectConfig,
+) -> bool {
+    dependencies.iter().all(|dependency| {
+        let target_path = crate::module_path::resolve_relative_module_with_options(
+            referrer_path,
+            &dependency.module_specifier,
+            known_paths,
+            &config.root_dirs,
+            &config.module_suffixes,
+        )
+        .or_else(|| {
+            crate::module_path::resolve_scoped_path_alias_with_base_url_and_module_suffixes(
+                referrer_path,
+                &dependency.module_specifier,
+                config.base_url.as_deref(),
+                &config.explicit_paths,
+                &config.package_aliases,
+                known_paths,
+                &config.module_suffixes,
+            )
+        });
+        target_path.is_some_and(|target_path| {
+            exported_types
+                .get(&target_path)
+                .is_some_and(|types| types.contains(&dependency.imported_name))
+        })
+    })
 }
 
 struct NativeProject {

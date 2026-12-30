@@ -199,7 +199,7 @@ fn extract_templates(
             )
         })?;
         match extract_controlled_compiler_sfc(&entry.path, &source) {
-            ControlledCompilerSfc::Compilable { template } => templates.push(TemplateInput {
+            ControlledCompilerSfc::Compilable { template, .. } => templates.push(TemplateInput {
                 path: entry.path.clone(),
                 source: template,
             }),

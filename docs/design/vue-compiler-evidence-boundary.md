@@ -59,10 +59,22 @@ missing, malformed, unsupported, stale, or incomplete build artifact stays fail 
 standalone compiler profile and Type Tune-controlled replay remain diagnostic only and never set
 `effectiveProjectSemantics` to `verified`.
 
-This boundary does not analyze Vue template expressions or authorize template rewriting. SFCs can
-still receive `unresolvedVueSfc` limitations under Issue #52. Nuxt, Vue 2, custom delimiters,
-preprocessors, custom compiler transforms, SSR, library builds, and other compiler or build tool
-versions remain unsupported.
+Template dependency analysis uses interpolation expression ranges from the compiler AST recorded by
+the adapter. The artifact binds each range to the current SFC with a template byte offset, byte
+length, and digest; Type Tune checks the mapping and the exact expression bytes before using it.
+Offsets are UTF-8 byte offsets, including when Unicode text precedes an interpolation. Template
+expressions are then parsed as TypeScript and resolved through the script setup scope. The verified
+subset is an ordinary interpolation containing a simple noncomputed member expression such as
+`person.name`, where `person` is a top-level script setup binding with an explicit type annotation
+that resolves to one direct type-only import. The imported symbol must resolve to an exported type
+declaration in the project.
+
+Computed access, calls, bare identifiers, directives, components, local or inline type imports,
+shadowed or untyped bindings, ambiguous type resolution, custom delimiters, and other expressions
+remain unresolved. Unsupported markup or an incomplete compiler AST also remains unresolved. Only
+Vite 7.2.2, `@vitejs/plugin-vue` 6.0.2, and Vue 3.5.45 with the pinned adapter and supported build
+shape are verified. Nuxt, Vue 2, preprocessors, custom compiler transforms, SSR, library builds, and
+other compiler or build tool versions remain unsupported.
 
 ## Use
 
@@ -79,7 +91,37 @@ export default {
 
 Run the normal production Vite build before Type Tune scan or plan. The CLI only reads the emitted
 evidence and build outputs. A reviewed plan records the evidence file fingerprint; apply checks it
-again with all bound inputs and outputs before writing.
+again with all bound inputs and outputs before writing. When a `.vue` import changes, apply and
+dry-run run both `tsc --noEmit --project <tsconfig>` and `vue-tsc --noEmit --project <tsconfig>`;
+failed validation rolls back the changed files.
+
+After any successful source change, regenerate build evidence with the supported Vite adapter
+before scanning for another Vue move. The previous evidence is tied to exact source and compiler
+inputs and therefore cannot authorize further Vue analysis after the move. Type Tune does not
+start Vite, load the user's Vite configuration, or refresh evidence automatically.
+
+## Template expression receipts
+
+For inline compilation, `@vitejs/plugin-vue` calls the public `compileScript` API, which compiles
+the inline template internally from the parsed SFC descriptor and its effective template options.
+The adapter then makes a second public `compileTemplate` call over the same raw template source to
+obtain compiler AST locations for expression receipts. This replay is used only for source mapping;
+its generated code is not treated as proof of the earlier `compileScript` code generation. The
+replay is constrained to the pinned adapter configuration: no template preprocessors, custom
+delimiters, custom node/directive transforms, or external template source. With those parser
+inputs fixed, it enumerates the same source expressions; inline/codegen binding metadata and
+scoped-style options do not expand the receipt's authority. Separate template compilation uses
+the AST returned by the actual public `compileTemplate` invocation.
+
+`complete` means the pinned compiler AST walk visited every node in the supported structural
+template subset. The separate `expressionCount` must equal the ordered, non-overlapping expression
+receipts; Rust checks the count and every UTF-8 byte mapping against the exact SFC template before
+using them. The AST adapter fails completeness for unsupported element/directive structures. Even
+with complete AST coverage, Rust resolves only simple `binding.property` expressions whose root is
+a unique top-level script-setup binding with a direct named type annotation and one unambiguous
+type-only import. Computed access, calls, bare identifiers, nested or shadowed bindings, conflicting
+declarations, unresolved imports, and unsupported template syntax remain unresolved. This is a
+restricted syntactic dependency analysis, not TypeScript checker symbol resolution.
 
 ## Plan freshness
 
