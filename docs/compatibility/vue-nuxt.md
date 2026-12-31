@@ -49,6 +49,14 @@ the template AST subset rejects, leaving the full SFC inventory incomplete and b
 The fixture's successful type-move assertion was not weakened, and Vue 3 is not marked supported.
 The Vite 7.2.2 / plugin-vue 6.0.2 / Vue 3.5.45 adapter fixture continues to pass separately.
 
+An additional positive regression fixture at `fixtures/vue-vite6-positive` isolates the same exact
+Vite 6.4.6 / plugin-vue 5.2.4 / Vue 3.5.45 profile and uses only the already supported interpolation
+subset. It reuses the original Vue 3 lockfile, validates complete evidence through the Rust scan,
+performs a reviewed type move with a dry-run snapshot check, runs real `vue-tsc`, rebuilds with Vite,
+and validates regenerated evidence in a post-move Rust scan. This proves the older compiler
+integration on supported syntax. It is an additional regression fixture and does not replace or
+change the original six-fixture Vue 3 outcome.
+
 ## Safety boundary
 
 Supported TypeScript scripts still contribute referrers and can receive specifier-only edits.
@@ -100,6 +108,7 @@ framework-specific evidence. [Native import boundary](../design/project-boundari
 
 ```sh
 pnpm build
+pnpm test:vue-vite6-positive
 TYPE_TUNE_COMPAT_REPORT=/tmp/type-tune-framework-results.json node scripts/framework-compatibility.mjs
 node --test scripts/framework-compatibility-outcomes.test.mjs
 mise exec rust@stable -- cargo test --test vue_tsc_apply -- --ignored

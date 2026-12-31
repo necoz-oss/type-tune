@@ -321,7 +321,12 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
     evidence.compiler = "vue/compiler-sfc".into();
     evidence.version = artifact.versions.vue;
     evidence.artifact_sha256 = String::new();
-    evidence.profile = "vue-sfc-3.5.45-vite-7.2.2-plugin-vue-6.0.2-v1".into();
+    evidence.profile = if artifact.versions.vite == "6.4.6" {
+        "vue-sfc-3.5.45-vite-6.4.6-plugin-vue-5.2.4-v1"
+    } else {
+        "vue-sfc-3.5.45-vite-7.2.2-plugin-vue-6.0.2-v1"
+    }
+    .into();
     evidence.integration = ADAPTER_ID.into();
     evidence.provenance = "adapter assertions for public compiler calls; Type Tune independently checked current SFC inventory, project input fingerprints, transform-to-chunk membership, and emitted chunk bytes".into();
     evidence.effective_project_semantics = "verified".into();
@@ -948,6 +953,10 @@ mod tests {
         let valid = evidence(project.path());
         assert_eq!(valid.status, "verified", "{:?}", valid.reasons);
         assert_eq!(valid.effective_project_semantics, "verified");
+        assert_eq!(
+            valid.profile,
+            "vue-sfc-3.5.45-vite-7.2.2-plugin-vue-6.0.2-v1"
+        );
         assert_eq!(valid.integration, ADAPTER_ID);
         assert_eq!(valid.sfc_inventory.len(), 2);
         assert!(
