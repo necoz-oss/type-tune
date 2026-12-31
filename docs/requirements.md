@@ -33,9 +33,9 @@ project—without deciding on the developer's behalf that every shared type shou
   It may have one template without attributes containing a single, well-nested tree of selected
   native HTML elements with quoted static `class`, `id`, `title`, `role`, or `aria-label` attributes.
   Template text must be ASCII digits and whitespace, unless the root element has `v-pre`, which
-  makes restricted literal text inert under Vue's custom interpolation delimiters. With current
-  build-backed evidence from the pinned Vite 7.2.2, `@vitejs/plugin-vue` 6.0.2, and Vue 3.5.45
-  adapter, a supported TypeScript `<script setup>` may additionally use a simple interpolation
+  makes restricted literal text inert under Vue's custom interpolation delimiters. With the verified
+  Vite 7.2.2 / `@vitejs/plugin-vue` 6.0.2 / Vue 3.5.45 build evidence, a supported TypeScript
+  `<script setup>` may additionally use a simple interpolation
   member expression such as `{{ person.name }}` when its root is a top-level explicitly typed
   binding resolving to one direct type-only import. Other expressions and bindings remain
   unresolved because dependency completeness is not established for them.

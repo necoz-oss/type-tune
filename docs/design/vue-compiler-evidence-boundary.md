@@ -1,7 +1,8 @@
 # Vue compiler evidence boundary
 
-Issue #51 establishes an opt-in Vue 3 build contract for Vite 7.2.2, `@vitejs/plugin-vue`
-6.0.2, and Vue 3.5.45. The integration uses plugin-vue's public compiler override to observe
+Issue #51 establishes opt-in Vue 3 build contracts for two exact configurations: Vite 7.2.2 with
+`@vitejs/plugin-vue` 6.0.2 and Vue 3.5.45; and Vite 6.4.6 with `@vitejs/plugin-vue` 5.2.4 and
+Vue 3.5.45. Each configuration uses plugin-vue's public compiler override to observe
 `compileScript` and `compileTemplate`. `compileScript({ inlineTemplate: true })` is recorded at
 that public boundary; it is not reconstructed by separately compiling the template.
 
@@ -29,6 +30,13 @@ Type Tune independently checks:
   membership for each recorded transform.
 - That every inventoried SFC has a supported inline or separate template compiler receipt and
   that compiler output fingerprints are carried by a transform receipt linked to an emitted chunk.
+
+The Vite 6 profile has its own exact built-in plugin-name list. Both profiles use Vue 3.5.45's
+public `compiler-sfc` API, while Vite/plugin-vue versions, plugin inventory, and version receipt
+remain profile-specific. No version ranges are accepted. The Vite 6.4.6 fixture build records
+inline and separate compiler calls and their Vite transform and bundle links. Rust rejects that
+fixture's artifact because `src/App.vue` contains unsupported component tags and the SFC inventory
+is incomplete; that fixture is not classified as supported.
 
 The adapter asserts that Vite's `configFileDependencies` inventory is complete, that public
 compiler calls occurred during its Vite build, and that each compiler result was consumed by the
@@ -72,9 +80,11 @@ declaration in the project.
 Computed access, calls, bare identifiers, directives, components, local or inline type imports,
 shadowed or untyped bindings, ambiguous type resolution, custom delimiters, and other expressions
 remain unresolved. Unsupported markup or an incomplete compiler AST also remains unresolved. Only
-Vite 7.2.2, `@vitejs/plugin-vue` 6.0.2, and Vue 3.5.45 with the pinned adapter and supported build
-shape are verified. Nuxt, Vue 2, preprocessors, custom compiler transforms, SSR, library builds, and
-other compiler or build tool versions remain unsupported.
+the exact Vite 7.2.2 / `@vitejs/plugin-vue` 6.0.2 / Vue 3.5.45 combination has a successful
+type-move fixture. The Vite 6.4.6 / plugin-vue 5.2.4 / Vue 3.5.45 combination has verified compiler
+and build receipts, but the original fixture remains unsupported because its component tags exceed
+the analyzed syntax subset. Nuxt, Vue 2, preprocessors, custom compiler transforms, SSR, library
+builds, and other compiler or build tool versions remain unsupported.
 
 ## Use
 

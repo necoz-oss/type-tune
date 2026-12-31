@@ -84,6 +84,12 @@ try {
     assert.deepEqual(evidence.sfc.map((item) => item.file), ['src/Inline.vue', 'src/Separate.vue']);
     assert.ok(evidence.sfc.find((item) => item.file === 'src/Inline.vue').calls.some((call) => call.kind === 'inline'));
     assert.ok(evidence.sfc.find((item) => item.file === 'src/Separate.vue').calls.some((call) => call.kind === 'separate'));
+    for (const call of evidence.sfc.flatMap(item => item.calls)) {
+      const options = call.kind === 'separate' ? call.options : call.options.templateOptions;
+      assert.deepEqual(options.delimiters, ['{{', '}}']);
+      assert.equal(options.transforms, 0);
+      assert.deepEqual(options.directives, []);
+    }
     for (const file of ['src/Inline.vue', 'src/Separate.vue']) {
       const analysis = evidence.sfc.find((item) => item.file === file).templateAnalysis;
       assert.deepEqual(analysis.expressions.map(expression => expression.source), ['person.name', 'person.name', 'person.name'], JSON.stringify(analysis));
