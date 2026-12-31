@@ -59,7 +59,7 @@ function vue3Build(dir, step, label) {
   if (added) fs.writeFileSync(entry, `${existing}\n${added}\n`);
   const config = path.join(dir, 'vite.config.mjs');
   const adapter = pathToFileURL(path.join(repo, 'packages/vue-vite-evidence-adapter/src/index.mjs')).href;
-  fs.writeFileSync(config, `import { fileURLToPath, URL } from 'node:url';\nimport vue from '@vitejs/plugin-vue';\nimport * as compiler from 'vue/compiler-sfc';\nimport { typeTuneVueEvidence } from ${JSON.stringify(adapter)};\nexport default { plugins: typeTuneVueEvidence({ projectRoot: ${JSON.stringify(dir)}, compiler, vuePlugin: vue }), resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } } };\n`);
+  fs.writeFileSync(config, `import { fileURLToPath, URL } from 'node:url';\nimport { typeTuneVueEvidence } from ${JSON.stringify(adapter)};\nexport default { plugins: typeTuneVueEvidence({ projectRoot: ${JSON.stringify(dir)} }), resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } } };\n`);
   return step(run(dir, local(dir, 'vite'), ['build', '--config', path.basename(config)], label));
 }
 function select(plan, markdown, symbol) {

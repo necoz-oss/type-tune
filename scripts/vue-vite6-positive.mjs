@@ -49,7 +49,7 @@ function snapshot() {
 function buildWithEvidence(label) {
   const config = path.join(project, 'vite.config.mjs');
   const adapter = pathToFileURL(path.join(repo, 'packages/vue-vite-evidence-adapter/src/index.mjs')).href;
-  fs.writeFileSync(config, `import vue from '@vitejs/plugin-vue';\nimport * as compiler from 'vue/compiler-sfc';\nimport { typeTuneVueEvidence } from ${JSON.stringify(adapter)};\nexport default { plugins: typeTuneVueEvidence({ projectRoot: ${JSON.stringify(project)}, compiler, vuePlugin: vue }) };\n`);
+  fs.writeFileSync(config, `import { typeTuneVueEvidence } from ${JSON.stringify(adapter)};\nexport default { plugins: typeTuneVueEvidence({ projectRoot: ${JSON.stringify(project)} }) };\n`);
   run(path.join(project, 'node_modules/.bin/vite'), ['build', '--config', 'vite.config.mjs'], label);
   const evidence = JSON.parse(fs.readFileSync(path.join(project, '.type-tune/vue-vite-build-evidence.json'), 'utf8'));
   assert.deepEqual(evidence.versions, { vite: '6.4.6', pluginVue: '5.2.4', vue: '3.5.45' });
@@ -94,6 +94,17 @@ try {
 
   typecheck('baseline');
   buildWithEvidence('baseline Vite build');
+
+  const evidencePath = path.join(project, '.type-tune/vue-vite-build-evidence.json');
+  const savedEvidence = fs.readFileSync(evidencePath);
+  const altered = JSON.parse(savedEvidence);
+  altered.plugins.splice(altered.plugins.indexOf('vite:force-systemjs-wrap-complete'), 0, 'vite:force-amd-wrap-require');
+  altered.plugins.splice(altered.plugins.indexOf('commonjs'), 0, 'vite:prepare-out-dir');
+  altered.plugins.splice(altered.plugins.indexOf('vite:manifest'), 0, 'vite:license');
+  fs.writeFileSync(evidencePath, JSON.stringify(altered));
+  const rejected = JSON.parse(run(binary, ['scan', '--project', 'tsconfig.json', '--format', 'json', '--min-referrers', '2'], 'reject Vite 7 inventory with Vite 6 versions'));
+  assert(rejected.analysisLimitations?.some(item => item.reason === 'unresolvedVueSfc'));
+  fs.writeFileSync(evidencePath, savedEvidence);
 
   const scanArgs = ['scan', '--project', 'tsconfig.json', '--format', 'json', '--min-referrers', '2'];
   const scan = JSON.parse(run(binary, scanArgs, 'Rust scan with persisted evidence validation'));

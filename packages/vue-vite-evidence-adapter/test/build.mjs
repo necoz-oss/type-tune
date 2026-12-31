@@ -19,6 +19,11 @@ const requestedRoot = suppliedRoot ? path.resolve(suppliedRoot) : await mkdtemp(
 if (suppliedRoot) await mkdir(requestedRoot, { recursive: true });
 const root = realpathSync.native(requestedRoot);
 try {
+  assert.throws(() => typeTuneVueEvidence({ projectRoot: root, compiler: {} }), /rejects injected/);
+  assert.throws(() => typeTuneVueEvidence({ projectRoot: root, vuePlugin: () => ({}) }), /rejects injected/);
+  if (!replayExistingRoot && !existingProject) {
+    assert.throws(() => typeTuneVueEvidence({ projectRoot: root }), /Cannot find module/);
+  }
   await writeFile(path.join(root, 'vite.input.mjs'), "export const evidenceDefine = 'pinned-input';\n");
   if (existingProject || replayExistingRoot) {
     const files = await findVueFiles(root);
@@ -108,6 +113,12 @@ try {
 async function linkVueRuntime(projectRoot) {
   const projectNodeModules = path.join(projectRoot, 'node_modules');
   await mkdir(projectNodeModules, { recursive: true });
+  for (const name of ['vite', '@vitejs/plugin-vue']) {
+    const target = path.join(projectNodeModules, name);
+    await mkdir(path.dirname(target), { recursive: true });
+    try { await symlink(path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules', name), target, 'junction'); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
   const projectVue = path.join(projectNodeModules, 'vue');
   const adapterVue = path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules/vue');
   try { await symlink(adapterVue, projectVue, 'junction'); }

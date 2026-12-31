@@ -17,7 +17,7 @@ use crate::{Result, hash::sha256};
 
 pub(super) const ADAPTER_ID: &str = "type-tune-vite-vue-public-compiler-v1";
 const ADAPTER_SOURCE_SHA256: &str =
-    "8c430ee1b9334f9674398c8527efcc837353ed08562fbefdf41602f4d50de04f";
+    "6b6af269576236a0882a9ddd57962c38d9944ee7634619ededfb97f5b76b4930";
 const SUPPORTED_PLUGINS: [&str; 36] = [
     "vite:build-metadata",
     "vite:watch-package-data",
@@ -230,18 +230,6 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
         || artifact.adapter != ADAPTER_ID
         || artifact.adapter_source_sha256 != ADAPTER_SOURCE_SHA256
         || artifact.project_root != "."
-        || (artifact
-            .plugins
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            != SUPPORTED_PLUGINS
-            && artifact
-                .plugins
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                != LEGACY_VITE_6_PLUGINS)
         || !artifact.verified_by_adapter
         || artifact.assertion
             != "Public compiler calls and Vite outputs were observed by the adapter during this build."
@@ -250,18 +238,29 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
             "Vue Vite build evidence has an unsupported schema or adapter identity",
         ));
     }
-    let supported_versions = (artifact.versions.vite == "7.2.2"
-        && artifact.versions.plugin_vue == "6.0.2"
-        && artifact.versions.vue == "3.5.45")
-        || (artifact.versions.vite == "6.4.6"
-            && artifact.versions.plugin_vue == "5.2.4"
-            && artifact.versions.vue == "3.5.45");
-    if !supported_versions {
-        return Ok(skeleton(
-            "unsupported",
-            "Vue Vite build evidence uses unsupported compiler or build tool versions",
-        ));
-    }
+    let plugins = artifact
+        .plugins
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let profile = match (
+        artifact.versions.vite.as_str(),
+        artifact.versions.plugin_vue.as_str(),
+        artifact.versions.vue.as_str(),
+    ) {
+        ("7.2.2", "6.0.2", "3.5.45") if plugins == SUPPORTED_PLUGINS => {
+            "vue-sfc-3.5.45-vite-7.2.2-plugin-vue-6.0.2-v1"
+        }
+        ("6.4.6", "5.2.4", "3.5.45") if plugins == LEGACY_VITE_6_PLUGINS => {
+            "vue-sfc-3.5.45-vite-6.4.6-plugin-vue-5.2.4-v1"
+        }
+        _ => {
+            return Ok(skeleton(
+                "unsupported",
+                "Vue Vite build evidence uses unsupported compiler versions or plugin inventory",
+            ));
+        }
+    };
 
     let inventory = match inventory_vue_sfcs(root) {
         Ok(inventory) if !inventory.is_empty() => inventory,
@@ -321,12 +320,7 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
     evidence.compiler = "vue/compiler-sfc".into();
     evidence.version = artifact.versions.vue;
     evidence.artifact_sha256 = String::new();
-    evidence.profile = if artifact.versions.vite == "6.4.6" {
-        "vue-sfc-3.5.45-vite-6.4.6-plugin-vue-5.2.4-v1"
-    } else {
-        "vue-sfc-3.5.45-vite-7.2.2-plugin-vue-6.0.2-v1"
-    }
-    .into();
+    evidence.profile = profile.into();
     evidence.integration = ADAPTER_ID.into();
     evidence.provenance = "adapter assertions for public compiler calls; Type Tune independently checked current SFC inventory, project input fingerprints, transform-to-chunk membership, and emitted chunk bytes".into();
     evidence.effective_project_semantics = "verified".into();
@@ -916,7 +910,7 @@ fn path_is_symlink_free(root: &Path, relative: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ADAPTER_ID, BUILD_EVIDENCE_FILE};
+    use super::{ADAPTER_ID, BUILD_EVIDENCE_FILE, LEGACY_VITE_6_PLUGINS, SUPPORTED_PLUGINS};
     use std::{fs, path::Path, process::Command};
 
     use tempfile::tempdir;
@@ -979,6 +973,35 @@ mod tests {
             artifact["sfc"][0]["templateAnalysis"]["expressions"][0]["source"],
             "person.name"
         );
+        for plugins in [
+            LEGACY_VITE_6_PLUGINS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect::<Vec<_>>(),
+            SUPPORTED_PLUGINS[1..]
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+            SUPPORTED_PLUGINS
+                .iter()
+                .chain(["unexpected"].iter())
+                .map(|p| (*p).to_owned())
+                .collect(),
+            {
+                let mut p = SUPPORTED_PLUGINS.to_vec();
+                p.swap(0, 1);
+                p.iter().map(|p| (*p).to_owned()).collect()
+            },
+        ] {
+            let mut changed = artifact.clone();
+            changed["plugins"] = serde_json::json!(plugins);
+            fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+            assert_ne!(
+                evidence(project.path()).effective_project_semantics,
+                "verified"
+            );
+        }
+        fs::write(&evidence_path, &saved_evidence).unwrap();
         let output_dir = artifact["outputDir"].as_str().unwrap();
         let chunk = artifact["chunks"][0]["file"].as_str().unwrap();
         let chunk_path = project.path().join(output_dir).join(chunk);

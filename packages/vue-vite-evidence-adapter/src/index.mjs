@@ -3,8 +3,6 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import vue from '@vitejs/plugin-vue';
-import * as compiler from 'vue/compiler-sfc';
 
 const require = createRequire(import.meta.url);
 const adapterId = 'type-tune-vite-vue-public-compiler-v1';
@@ -40,15 +38,23 @@ const legacyPlugins = [
  * Creates the fixed Vue plugin used for Issue #51 build evidence.
  * The wrapper only observes the public compiler-sfc calls made by plugin-vue.
  */
-export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vue-vite-build-evidence.json', compiler: compilerApi = compiler, vuePlugin = vue }) {
+export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vue-vite-build-evidence.json', ...unknown }) {
+  if (Object.keys(unknown).length) throw new Error('Type Tune evidence rejects injected compiler or plugin instances');
   const root = realpathSync.native(path.resolve(projectRoot));
   if (evidenceFile !== '.type-tune/vue-vite-build-evidence.json') throw new Error('Type Tune evidence path is fixed by the supported integration');
+  const projectRequire = createRequire(path.join(root, 'package.json'));
+  const versions = { vite: readVersion('vite', projectRequire), pluginVue: readVersion('@vitejs/plugin-vue', projectRequire), vue: readVersion('vue', projectRequire) };
+  const vuePlugin = projectRequire('@vitejs/plugin-vue');
+  const compilerApi = projectRequire('vue/compiler-sfc');
+  const compilerRequire = createRequire(projectRequire.resolve('vue/compiler-sfc'));
+  if (readVersion('@vue/compiler-sfc', compilerRequire) !== versions.vue || compilerApi.version !== versions.vue) {
+    throw new Error('Type Tune evidence rejects inconsistent Vue compiler versions');
+  }
   const calls = [];
   const sfcSources = new Map();
   const templateAnalyses = new Map();
   const compilerInputs = new Map();
   const transformed = new Map();
-  let versions;
   let configFile;
   let configFileDependencies = [];
   let pluginNames = [];
@@ -155,11 +161,6 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
           || config.build.rollupOptions.output) {
           throw new Error('Type Tune Vue evidence requires the fixed dist/assets production output configuration');
         }
-        versions = {
-          vite: readVersion('vite', createRequire(path.join(root, 'package.json'))),
-          pluginVue: readVersion('@vitejs/plugin-vue', createRequire(path.join(root, 'package.json'))),
-          vue: readVersion('vue', createRequire(path.join(root, 'package.json'))),
-        };
         const profile = supportedProfiles.find(candidate =>
           candidate.vite === versions.vite && candidate.pluginVue === versions.pluginVue && candidate.vue === versions.vue);
         if (!profile) {
@@ -267,9 +268,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
 }
 
 function readVersion(name, fromProject = require) {
-  let resolved;
-  try { resolved = fromProject.resolve(name); }
-  catch { resolved = require.resolve(name); }
+  const resolved = fromProject.resolve(name);
   let directory = path.dirname(resolved);
   while (directory !== path.dirname(directory)) {
     const manifest = path.join(directory, 'package.json');
