@@ -35,8 +35,9 @@ Each exact version tuple requires its corresponding ordered built-in plugin-name
 public `compiler-sfc` API, while Vite/plugin-vue versions, plugin inventory, and version receipt
 remain profile-specific. No version ranges are accepted. The Vite 6.4.6 fixture build records
 inline and separate compiler calls and their Vite transform and bundle links. Rust rejects that
-fixture's artifact because `src/App.vue` contains unsupported component tags and the SFC inventory
-is incomplete; that fixture is not classified as supported.
+fixture's artifact because the SFC inventory includes `reproductions/Hidden.vue`, which the build
+does not compile. Independently, the fixture's `src/App.vue` contains unsupported component tags.
+The fixture is not classified as supported.
 
 The adapter asserts that Vite's `configFileDependencies` inventory is complete, that public
 compiler calls occurred during its Vite build, and that each compiler result was consumed by the
