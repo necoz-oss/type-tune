@@ -3,25 +3,34 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import vue from '@vitejs/plugin-vue';
-import * as compiler from 'vue/compiler-sfc';
 
 const require = createRequire(import.meta.url);
 const adapterId = 'type-tune-vite-vue-public-compiler-v1';
-const supported = {
-  vite: '7.2.2',
-  pluginVue: '6.0.2',
-  vue: '3.5.45',
-};
-const supportedPlugins = [
+const supportedProfiles = [
+  { vite: '7.2.2', pluginVue: '6.0.2', vue: '3.5.45', pluginSet: 'current' },
+  { vite: '6.4.6', pluginVue: '5.2.4', vue: '3.5.45', pluginSet: 'legacy' },
+];
+const currentPlugins = [
   'vite:build-metadata', 'vite:watch-package-data', 'alias', 'vite:modulepreload-polyfill',
   'vite:resolve', 'vite:html-inline-proxy', 'vite:css', 'vite:esbuild', 'vite:json',
   'vite:wasm-helper', 'vite:worker', 'vite:asset', 'vite:vue', 'vite:wasm-fallback',
   'vite:define', 'vite:css-post', 'vite:build-html', 'vite:worker-import-meta-url',
   'vite:asset-import-meta-url', 'vite:force-amd-wrap-require', 'vite:force-systemjs-wrap-complete',
-  'vite:prepare-out-dir', 'commonjs', 'vite:data-uri', 'vite:rollup-options-plugins',
+  'vite:prepare-out-dir',
+  'commonjs', 'vite:data-uri', 'vite:rollup-options-plugins',
   'vite:dynamic-import-vars', 'vite:import-glob', adapterId, 'vite:build-import-analysis',
   'vite:esbuild-transpile', 'vite:terser', 'vite:license', 'vite:manifest', 'vite:ssr-manifest',
+  'vite:reporter', 'vite:load-fallback',
+];
+const legacyPlugins = [
+  'vite:build-metadata', 'vite:watch-package-data', 'alias', 'vite:modulepreload-polyfill',
+  'vite:resolve', 'vite:html-inline-proxy', 'vite:css', 'vite:esbuild', 'vite:json',
+  'vite:wasm-helper', 'vite:worker', 'vite:asset', 'vite:vue', 'vite:wasm-fallback',
+  'vite:define', 'vite:css-post', 'vite:build-html', 'vite:worker-import-meta-url',
+  'vite:asset-import-meta-url', 'vite:force-systemjs-wrap-complete',
+  'commonjs', 'vite:data-uri', 'vite:rollup-options-plugins',
+  'vite:dynamic-import-vars', 'vite:import-glob', adapterId, 'vite:build-import-analysis',
+  'vite:esbuild-transpile', 'vite:terser', 'vite:manifest', 'vite:ssr-manifest',
   'vite:reporter', 'vite:load-fallback',
 ];
 
@@ -29,24 +38,32 @@ const supportedPlugins = [
  * Creates the fixed Vue plugin used for Issue #51 build evidence.
  * The wrapper only observes the public compiler-sfc calls made by plugin-vue.
  */
-export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vue-vite-build-evidence.json' }) {
+export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vue-vite-build-evidence.json', ...unknown }) {
+  if (Object.keys(unknown).length) throw new Error('Type Tune evidence rejects injected compiler or plugin instances');
   const root = realpathSync.native(path.resolve(projectRoot));
   if (evidenceFile !== '.type-tune/vue-vite-build-evidence.json') throw new Error('Type Tune evidence path is fixed by the supported integration');
+  const projectRequire = createRequire(path.join(root, 'package.json'));
+  const versions = { vite: readVersion('vite', projectRequire), pluginVue: readVersion('@vitejs/plugin-vue', projectRequire), vue: readVersion('vue', projectRequire) };
+  const vuePlugin = projectRequire('@vitejs/plugin-vue');
+  const compilerApi = projectRequire('vue/compiler-sfc');
+  const compilerRequire = createRequire(projectRequire.resolve('vue/compiler-sfc'));
+  if (readVersion('@vue/compiler-sfc', compilerRequire) !== versions.vue || compilerApi.version !== versions.vue) {
+    throw new Error('Type Tune evidence rejects inconsistent Vue compiler versions');
+  }
   const calls = [];
   const sfcSources = new Map();
   const templateAnalyses = new Map();
   const compilerInputs = new Map();
   const transformed = new Map();
-  let versions;
   let configFile;
   let configFileDependencies = [];
   let pluginNames = [];
   let outputDir;
   let evidence;
   const wrappedCompiler = {
-    ...compiler,
+    ...compilerApi,
     parse(source, options) {
-      const result = compiler.parse(source, options);
+      const result = compilerApi.parse(source, options);
       const template = result.descriptor.template;
       sfcSources.set(canonicalPath(options.filename), {
         sourceSha256: sha256(source),
@@ -61,7 +78,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
     compileScript(descriptor, options) {
       assertSupportedScriptOptions(options);
       const observedOptions = observeCompilerFileSystem(root, options, compilerInputs);
-      const result = compiler.compileScript(descriptor, observedOptions);
+      const result = compilerApi.compileScript(descriptor, observedOptions);
       const outputSha256 = sha256(result.content);
       const callPath = relativeSfc(root, descriptor.filename);
       calls.push({
@@ -81,7 +98,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
         // for source receipts. The adapter rejects preprocessors, custom transforms, and
         // non-default delimiters, so the replay sees the same raw template and parser options;
         // its output is not treated as proof of compileScript codegen semantics.
-        const analysis = compiler.compileTemplate({
+        const analysis = compilerApi.compileTemplate({
           ...options.templateOptions,
           source: descriptor.template.content,
           filename: descriptor.filename,
@@ -98,7 +115,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
     },
     compileTemplate(options) {
       assertSupportedTemplateOptions(options);
-      const result = compiler.compileTemplate(options);
+      const result = compilerApi.compileTemplate(options);
       if (result.errors.length) throw new Error(`Type Tune evidence rejects compiler errors in ${options.filename}`);
       const outputSha256 = sha256(result.code);
       const callPath = relativeSfc(root, options.filename);
@@ -122,7 +139,7 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
   };
 
   return [
-    vue({ compiler: wrappedCompiler }),
+    vuePlugin({ compiler: wrappedCompiler }),
     {
       name: adapterId,
       enforce: 'post',
@@ -132,9 +149,6 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
           throw new Error('Type Tune Vue evidence requires the configured project root');
         }
         pluginNames = config.plugins.map((plugin) => plugin.name);
-        if (JSON.stringify(pluginNames) !== JSON.stringify(supportedPlugins)) {
-          throw new Error(`unsupported Vite plugin set: ${pluginNames.join(', ')}`);
-        }
         if (config.build.ssr || config.build.lib || config.mode !== 'production') {
           throw new Error('Type Tune Vue evidence supports only a production client build');
         }
@@ -147,13 +161,14 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
           || config.build.rollupOptions.output) {
           throw new Error('Type Tune Vue evidence requires the fixed dist/assets production output configuration');
         }
-        versions = {
-          vite: readVersion('vite'),
-          pluginVue: readVersion('@vitejs/plugin-vue'),
-          vue: readVersion('vue'),
-        };
-        if (Object.keys(supported).some((key) => versions[key] !== supported[key])) {
+        const profile = supportedProfiles.find(candidate =>
+          candidate.vite === versions.vite && candidate.pluginVue === versions.pluginVue && candidate.vue === versions.vue);
+        if (!profile) {
           throw new Error(`unsupported Vue build tool versions: ${JSON.stringify(versions)}`);
+        }
+        const allowedPlugins = profile.pluginSet === 'current' ? currentPlugins : legacyPlugins;
+        if (JSON.stringify(pluginNames) !== JSON.stringify(allowedPlugins)) {
+          throw new Error(`unsupported Vite plugin set: ${pluginNames.join(', ')}`);
         }
         configFile = config.configFile;
         configFileDependencies = config.configFileDependencies ?? [];
@@ -253,7 +268,17 @@ export function typeTuneVueEvidence({ projectRoot, evidenceFile = '.type-tune/vu
 }
 
 function readVersion(name, fromProject = require) {
-  return fromProject(`${name}/package.json`).version;
+  const resolved = fromProject.resolve(name);
+  let directory = path.dirname(resolved);
+  while (directory !== path.dirname(directory)) {
+    const manifest = path.join(directory, 'package.json');
+    if (existsSync(manifest)) {
+      const value = JSON.parse(readFileSync(manifest, 'utf8'));
+      if (value.name === name) return value.version;
+    }
+    directory = path.dirname(directory);
+  }
+  throw new Error(`cannot resolve package version for ${name}`);
 }
 function byteOffset(source, characterOffset) {
   return Buffer.byteLength(source.slice(0, characterOffset));

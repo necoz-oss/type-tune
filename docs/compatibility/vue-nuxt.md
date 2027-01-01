@@ -22,7 +22,7 @@ not a claim that the four previously verified moves remain compatible.
 
 | Fixture | Toolchain | PR #47 | Initial PR #48 | Final | Exact remaining restriction |
 | --- | --- | --- | --- | --- | --- |
-| Vue 3 | Vue 3.5.45, TypeScript 6.0.3, vue-tsc 3.3.14, Vite 6.4.6 | VERIFIED | REGRESSION | UNSUPPORTED | `src/App.vue` contains component tags; `src/Card.vue` and `src/OrderCard.vue` contain dynamic interpolations. The initial scan also flagged Card's static style; the final narrow CSS classifier accepts it. |
+| Vue 3 | Vue 3.5.45, TypeScript 6.0.3, vue-tsc 3.3.14, Vite 6.4.6, `@vitejs/plugin-vue` 5.2.4 | VERIFIED | REGRESSION | UNSUPPORTED | `src/App.vue` contains component tags outside the analyzed AST subset, so the complete SFC inventory is not verified. `Order` also has a Vue barrel rewrite blocker. |
 | Nuxt 3 with `app.vue` | Nuxt 3.17.7, Vue 3.5.46, TypeScript 5.8.3, vue-tsc 2.2.12 | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | Template-only `app.vue` contains `<NuxtPage />`; `pages/index.vue` also has dynamic interpolation. |
 | Nuxt 3 pages-only | Same Nuxt 3 toolchain | VERIFIED | REGRESSION | UNSUPPORTED | `pages/index.vue` contains `{{ person.name }}`. |
 | Nuxt 4 | Nuxt 4.2.2, Vue 3.5.46, TypeScript 5.8.3, vue-tsc 3.3.14 | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | The root config has four project references; the generated app config crosses the native project boundary. |
@@ -36,6 +36,26 @@ unchanged. Nuxt 4's two scan failures were the expected project-boundary rejecti
 builds after apply were not run because no move was applied. Vue 2.7's baseline uses SFC template
 compilation, not a full application bundler. Nuxt 2's fixture pins webpack 4.47.0 because the
 unfixed dependency graph initially installed webpack 5 and failed its baseline.
+
+## Issue #53 Vue 3 compiler profile check
+
+The original Vue 3 lockfile resolves exactly to Vite 6.4.6, `@vitejs/plugin-vue` 5.2.4, and Vue
+3.5.45. A production build using the public plugin-vue compiler override completed with inline and
+separate template calls, effective option receipts, UTF-8 expression ranges, Vite transform links,
+bundle membership, and project fingerprints. The Rust verifier recognizes the exact version and
+plugin profile, then rejects the artifact because its template AST is incomplete for `src/App.vue`.
+The original fixture remains `UNSUPPORTED`: `src/App.vue` uses component tags that
+the template AST subset rejects, leaving the full SFC inventory incomplete and blocking every move.
+The fixture's successful type-move assertion was not weakened, and Vue 3 is not marked supported.
+The Vite 7.2.2 / plugin-vue 6.0.2 / Vue 3.5.45 adapter fixture continues to pass separately.
+
+An additional positive regression fixture at `fixtures/vue-vite6-positive` isolates the same exact
+Vite 6.4.6 / plugin-vue 5.2.4 / Vue 3.5.45 profile and uses only the already supported interpolation
+subset. It reuses the original Vue 3 lockfile, validates complete evidence through the Rust scan,
+performs a reviewed type move with a dry-run snapshot check, runs real `vue-tsc`, rebuilds with Vite,
+and validates regenerated evidence in a post-move Rust scan. This proves the older compiler
+integration on supported syntax. It is an additional regression fixture and does not replace or
+change the original six-fixture Vue 3 outcome.
 
 ## Safety boundary
 
@@ -88,6 +108,7 @@ framework-specific evidence. [Native import boundary](../design/project-boundari
 
 ```sh
 pnpm build
+pnpm test:vue-vite6-positive
 TYPE_TUNE_COMPAT_REPORT=/tmp/type-tune-framework-results.json node scripts/framework-compatibility.mjs
 node --test scripts/framework-compatibility-outcomes.test.mjs
 mise exec rust@stable -- cargo test --test vue_tsc_apply -- --ignored

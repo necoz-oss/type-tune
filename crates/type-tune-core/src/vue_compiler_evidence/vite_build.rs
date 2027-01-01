@@ -17,7 +17,7 @@ use crate::{Result, hash::sha256};
 
 pub(super) const ADAPTER_ID: &str = "type-tune-vite-vue-public-compiler-v1";
 const ADAPTER_SOURCE_SHA256: &str =
-    "ea7ac74621df3c97c597d3b134ff56b7bc4a7df9bfeaf779a6e14b05801b4751";
+    "6b6af269576236a0882a9ddd57962c38d9944ee7634619ededfb97f5b76b4930";
 const SUPPORTED_PLUGINS: [&str; 36] = [
     "vite:build-metadata",
     "vite:watch-package-data",
@@ -51,6 +51,41 @@ const SUPPORTED_PLUGINS: [&str; 36] = [
     "vite:esbuild-transpile",
     "vite:terser",
     "vite:license",
+    "vite:manifest",
+    "vite:ssr-manifest",
+    "vite:reporter",
+    "vite:load-fallback",
+];
+const LEGACY_VITE_6_PLUGINS: [&str; 33] = [
+    "vite:build-metadata",
+    "vite:watch-package-data",
+    "alias",
+    "vite:modulepreload-polyfill",
+    "vite:resolve",
+    "vite:html-inline-proxy",
+    "vite:css",
+    "vite:esbuild",
+    "vite:json",
+    "vite:wasm-helper",
+    "vite:worker",
+    "vite:asset",
+    "vite:vue",
+    "vite:wasm-fallback",
+    "vite:define",
+    "vite:css-post",
+    "vite:build-html",
+    "vite:worker-import-meta-url",
+    "vite:asset-import-meta-url",
+    "vite:force-systemjs-wrap-complete",
+    "commonjs",
+    "vite:data-uri",
+    "vite:rollup-options-plugins",
+    "vite:dynamic-import-vars",
+    "vite:import-glob",
+    ADAPTER_ID,
+    "vite:build-import-analysis",
+    "vite:esbuild-transpile",
+    "vite:terser",
     "vite:manifest",
     "vite:ssr-manifest",
     "vite:reporter",
@@ -195,12 +230,6 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
         || artifact.adapter != ADAPTER_ID
         || artifact.adapter_source_sha256 != ADAPTER_SOURCE_SHA256
         || artifact.project_root != "."
-        || artifact
-            .plugins
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            != SUPPORTED_PLUGINS
         || !artifact.verified_by_adapter
         || artifact.assertion
             != "Public compiler calls and Vite outputs were observed by the adapter during this build."
@@ -209,15 +238,29 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
             "Vue Vite build evidence has an unsupported schema or adapter identity",
         ));
     }
-    if artifact.versions.vite != "7.2.2"
-        || artifact.versions.plugin_vue != "6.0.2"
-        || artifact.versions.vue != "3.5.45"
-    {
-        return Ok(skeleton(
-            "unsupported",
-            "Vue Vite build evidence uses unsupported compiler or build tool versions",
-        ));
-    }
+    let plugins = artifact
+        .plugins
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let profile = match (
+        artifact.versions.vite.as_str(),
+        artifact.versions.plugin_vue.as_str(),
+        artifact.versions.vue.as_str(),
+    ) {
+        ("7.2.2", "6.0.2", "3.5.45") if plugins == SUPPORTED_PLUGINS => {
+            "vue-sfc-3.5.45-vite-7.2.2-plugin-vue-6.0.2-v1"
+        }
+        ("6.4.6", "5.2.4", "3.5.45") if plugins == LEGACY_VITE_6_PLUGINS => {
+            "vue-sfc-3.5.45-vite-6.4.6-plugin-vue-5.2.4-v1"
+        }
+        _ => {
+            return Ok(skeleton(
+                "unsupported",
+                "Vue Vite build evidence uses unsupported compiler versions or plugin inventory",
+            ));
+        }
+    };
 
     let inventory = match inventory_vue_sfcs(root) {
         Ok(inventory) if !inventory.is_empty() => inventory,
@@ -277,7 +320,7 @@ pub(super) fn validate(root: &Path) -> Result<VueCompilerEvidence> {
     evidence.compiler = "vue/compiler-sfc".into();
     evidence.version = artifact.versions.vue;
     evidence.artifact_sha256 = String::new();
-    evidence.profile = "vue-sfc-3.5.45-vite-7.2.2-plugin-vue-6.0.2-v1".into();
+    evidence.profile = profile.into();
     evidence.integration = ADAPTER_ID.into();
     evidence.provenance = "adapter assertions for public compiler calls; Type Tune independently checked current SFC inventory, project input fingerprints, transform-to-chunk membership, and emitted chunk bytes".into();
     evidence.effective_project_semantics = "verified".into();
@@ -867,7 +910,7 @@ fn path_is_symlink_free(root: &Path, relative: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ADAPTER_ID, BUILD_EVIDENCE_FILE};
+    use super::{ADAPTER_ID, BUILD_EVIDENCE_FILE, LEGACY_VITE_6_PLUGINS, SUPPORTED_PLUGINS};
     use std::{fs, path::Path, process::Command};
 
     use tempfile::tempdir;
@@ -904,6 +947,10 @@ mod tests {
         let valid = evidence(project.path());
         assert_eq!(valid.status, "verified", "{:?}", valid.reasons);
         assert_eq!(valid.effective_project_semantics, "verified");
+        assert_eq!(
+            valid.profile,
+            "vue-sfc-3.5.45-vite-7.2.2-plugin-vue-6.0.2-v1"
+        );
         assert_eq!(valid.integration, ADAPTER_ID);
         assert_eq!(valid.sfc_inventory.len(), 2);
         assert!(
@@ -926,6 +973,35 @@ mod tests {
             artifact["sfc"][0]["templateAnalysis"]["expressions"][0]["source"],
             "person.name"
         );
+        for plugins in [
+            LEGACY_VITE_6_PLUGINS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect::<Vec<_>>(),
+            SUPPORTED_PLUGINS[1..]
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+            SUPPORTED_PLUGINS
+                .iter()
+                .chain(["unexpected"].iter())
+                .map(|p| (*p).to_owned())
+                .collect(),
+            {
+                let mut p = SUPPORTED_PLUGINS.to_vec();
+                p.swap(0, 1);
+                p.iter().map(|p| (*p).to_owned()).collect()
+            },
+        ] {
+            let mut changed = artifact.clone();
+            changed["plugins"] = serde_json::json!(plugins);
+            fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+            assert_ne!(
+                evidence(project.path()).effective_project_semantics,
+                "verified"
+            );
+        }
+        fs::write(&evidence_path, &saved_evidence).unwrap();
         let output_dir = artifact["outputDir"].as_str().unwrap();
         let chunk = artifact["chunks"][0]["file"].as_str().unwrap();
         let chunk_path = project.path().join(output_dir).join(chunk);
@@ -1065,6 +1141,22 @@ mod tests {
         assert_ne!(
             evidence(project.path()).effective_project_semantics,
             "verified"
+        );
+        let mut changed = artifact.clone();
+        changed["versions"]["vite"] = "6.4.6".into();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "Vite 6 must not combine with the Vite 7 plugin-vue version"
+        );
+        let mut changed = artifact.clone();
+        changed["versions"]["pluginVue"] = "5.2.4".into();
+        fs::write(&evidence_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_ne!(
+            evidence(project.path()).effective_project_semantics,
+            "verified",
+            "plugin-vue 5 must not combine with the Vite 7 version"
         );
         let mut changed = artifact.clone();
         changed["sfc"][1]["calls"][1]["options"]["delimiters"] = serde_json::json!(["[[", "]]"]);

@@ -19,6 +19,11 @@ const requestedRoot = suppliedRoot ? path.resolve(suppliedRoot) : await mkdtemp(
 if (suppliedRoot) await mkdir(requestedRoot, { recursive: true });
 const root = realpathSync.native(requestedRoot);
 try {
+  assert.throws(() => typeTuneVueEvidence({ projectRoot: root, compiler: {} }), /rejects injected/);
+  assert.throws(() => typeTuneVueEvidence({ projectRoot: root, vuePlugin: () => ({}) }), /rejects injected/);
+  if (!replayExistingRoot && !existingProject) {
+    assert.throws(() => typeTuneVueEvidence({ projectRoot: root }), /Cannot find module/);
+  }
   await writeFile(path.join(root, 'vite.input.mjs'), "export const evidenceDefine = 'pinned-input';\n");
   if (existingProject || replayExistingRoot) {
     const files = await findVueFiles(root);
@@ -84,6 +89,12 @@ try {
     assert.deepEqual(evidence.sfc.map((item) => item.file), ['src/Inline.vue', 'src/Separate.vue']);
     assert.ok(evidence.sfc.find((item) => item.file === 'src/Inline.vue').calls.some((call) => call.kind === 'inline'));
     assert.ok(evidence.sfc.find((item) => item.file === 'src/Separate.vue').calls.some((call) => call.kind === 'separate'));
+    for (const call of evidence.sfc.flatMap(item => item.calls)) {
+      const options = call.kind === 'separate' ? call.options : call.options.templateOptions;
+      assert.deepEqual(options.delimiters, ['{{', '}}']);
+      assert.equal(options.transforms, 0);
+      assert.deepEqual(options.directives, []);
+    }
     for (const file of ['src/Inline.vue', 'src/Separate.vue']) {
       const analysis = evidence.sfc.find((item) => item.file === file).templateAnalysis;
       assert.deepEqual(analysis.expressions.map(expression => expression.source), ['person.name', 'person.name', 'person.name'], JSON.stringify(analysis));
@@ -102,6 +113,12 @@ try {
 async function linkVueRuntime(projectRoot) {
   const projectNodeModules = path.join(projectRoot, 'node_modules');
   await mkdir(projectNodeModules, { recursive: true });
+  for (const name of ['vite', '@vitejs/plugin-vue']) {
+    const target = path.join(projectNodeModules, name);
+    await mkdir(path.dirname(target), { recursive: true });
+    try { await symlink(path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules', name), target, 'junction'); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
   const projectVue = path.join(projectNodeModules, 'vue');
   const adapterVue = path.join(repositoryRoot, 'packages/vue-vite-evidence-adapter/node_modules/vue');
   try { await symlink(adapterVue, projectVue, 'junction'); }

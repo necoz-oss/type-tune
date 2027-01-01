@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expectedOutcomes, finishRun } from './framework-compatibility-outcomes.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,6 +43,25 @@ function must(result) {
 function json(result) { must(result); return JSON.parse(result.output); }
 function local(dir, name) { return path.join(dir, 'node_modules', '.bin', name); }
 function compile(dir, name) { return run(dir, local(dir, name), ['--noEmit', '--project', 'tsconfig.json'], name); }
+function vue3Build(dir, step, label) {
+  const entry = path.join(dir, 'src/main.ts');
+  const existing = fs.readFileSync(entry, 'utf8');
+  const components = [];
+  const visit = folder => {
+    for (const item of fs.readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+      const target = path.join(folder, item.name);
+      if (item.isDirectory()) visit(target);
+      else if (item.isFile() && item.name.endsWith('.vue')) components.push(`./${path.relative(path.dirname(entry), target).split(path.sep).join('/')}`);
+    }
+  };
+  visit(path.join(dir, 'src'));
+  const added = components.filter(specifier => !existing.includes(specifier)).map(specifier => `import ${JSON.stringify(specifier)};`).join('\n');
+  if (added) fs.writeFileSync(entry, `${existing}\n${added}\n`);
+  const config = path.join(dir, 'vite.config.mjs');
+  const adapter = pathToFileURL(path.join(repo, 'packages/vue-vite-evidence-adapter/src/index.mjs')).href;
+  fs.writeFileSync(config, `import { fileURLToPath, URL } from 'node:url';\nimport { typeTuneVueEvidence } from ${JSON.stringify(adapter)};\nexport default { plugins: typeTuneVueEvidence({ projectRoot: ${JSON.stringify(dir)} }), resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } } };\n`);
+  return step(run(dir, local(dir, 'vite'), ['build', '--config', path.basename(config)], label));
+}
 function select(plan, markdown, symbol) {
   const entry = plan.entries.find(e => e.candidate.symbolName === symbol);
   assert(entry, `missing ${symbol}`);
@@ -81,10 +100,25 @@ function prepareAndVerifyBaseline(dir, name, summary, step) {
     ? step(run(dir, local(dir, 'nuxt'), ['typecheck'], 'baseline nuxt typecheck'))
     : step(compile(dir, 'tsc'));
   const vuecheck = name === 'nuxt3' || name === 'nuxt3-pages' || name === 'nuxt4' ? typecheck : step(compile(dir, 'vue-tsc'));
-  const build = name === 'vue3' ? step(run(dir, local(dir, 'vite'), ['build'], 'baseline vite build'))
+  const build = name === 'vue3' ? vue3Build(dir, step, 'baseline vite build with compiler evidence')
     : name === 'vue27' ? step(run(dir, process.execPath, ['build.cjs'], 'baseline Vue 2 template compile'))
     : step(run(dir, local(dir, 'nuxt'), ['build'], 'baseline nuxt build'));
   summary.buildViteVersion = build.output.match(/vite v([\d.]+) building/i)?.[1] ?? null;
+  if (name === 'vue3' && build.status === 0) {
+    const evidence = JSON.parse(fs.readFileSync(path.join(dir, '.type-tune/vue-vite-build-evidence.json'), 'utf8'));
+    summary.versions.compilerEvidence = evidence.versions;
+    summary.versions.evidenceSfc = evidence.sfc.map(sfc => ({ file: sfc.file, calls: sfc.calls.map(call => ({ kind: call.kind, options: call.options })), templateComplete: sfc.templateAnalysis.complete, viteTransforms: sfc.viteTransforms.length, bundle: sfc.bundleFile }));
+    assert.deepEqual(evidence.versions, { vite: '6.4.6', pluginVue: '5.2.4', vue: '3.5.45' });
+    assert.deepEqual(evidence.sfc.map(sfc => sfc.file), ['src/App.vue', 'src/Card.vue', 'src/OrderCard.vue', 'src/Plain.vue']);
+    assert(evidence.sfc.find(sfc => sfc.file === 'src/Card.vue').calls.some(call => call.kind === 'inline'));
+    assert(evidence.sfc.find(sfc => sfc.file === 'src/OrderCard.vue').calls.some(call => call.kind === 'separate'));
+    for (const call of evidence.sfc.flatMap(sfc => sfc.calls)) {
+      const options = call.kind === 'separate' ? call.options : call.options.templateOptions;
+      assert.deepEqual(options.delimiters, ['{{', '}}']);
+      assert.equal(options.transforms, 0);
+      assert.deepEqual(options.directives, []);
+    }
+  }
   if (typecheck.status !== 0 || vuecheck.status !== 0 || build.status !== 0) { summary.classification = 'BLOCKED'; summary.notes.push('Baseline compiler or build failed; no rewrite attempted.'); return false; }
   return true;
 }
@@ -211,16 +245,17 @@ for (const name of names) {
       assert.equal(summary.candidates, 1);
       assert(summary.candidateDetails.some(candidate => candidate.symbol === 'Person' && candidate.referrers === 2 && candidate.vue.includes(vuePath)));
     }
+    // Keep evidence-boundary failures separate from independent SFC content limitations (recovered from b8dd545).
     const expectedLimitations = {
-      vue3: ['src/App.vue', 'src/Card.vue', 'src/OrderCard.vue'],
-      nuxt3: ['app.vue', 'pages/index.vue'],
-      'nuxt3-pages': ['pages/index.vue'],
-      vue27: ['src/Card.vue'],
-      nuxt2: ['pages/index.vue'],
+      vue3: ['src/App.vue', 'src/App.vue', 'src/Card.vue', 'src/OrderCard.vue'],
+      nuxt3: ['app.vue', 'app.vue', 'pages/index.vue'],
+      'nuxt3-pages': ['pages/index.vue', 'pages/index.vue'],
+      vue27: ['src/Card.vue', 'src/Card.vue'],
+      nuxt2: ['pages/index.vue', 'pages/index.vue'],
     };
     assert.deepEqual(summary.limitations.map(l => l.path), expectedLimitations[name], 'unexpected global analysis limitations');
     assert(summary.limitations.every(l => l.reason === 'unresolvedVueSfc'));
-    assert(summary.limitations.every(l => l.path === 'app.vue' || (l.message.includes('template') && !l.message.includes('style'))), 'unexpected limitation cause');
+    assert(summary.limitations.every(l => l.path === 'app.vue' || ((l.message.includes('template') || l.message.includes('build evidence')) && !l.message.includes('style'))), 'unexpected limitation cause');
     const second = step(run(dir, binary, args, 'repeat scan'));
     assert.equal(second.output, scan.output, 'scan output is not deterministic');
     const explain = json(step(run(dir, binary, [...args, '--explain'], 'scan --explain')));
@@ -265,7 +300,7 @@ for (const name of names) {
     const finalTsc = step(compile(dir, 'tsc'));
     const finalVue = step(compile(dir, 'vue-tsc'));
     const finalNuxtCheck = name === 'nuxt3-pages' ? step(run(dir, local(dir, 'nuxt'), ['typecheck'], 'final nuxt typecheck')) : null;
-    const finalBuild = name === 'vue3' ? step(run(dir, local(dir, 'vite'), ['build'], 'final vite build'))
+    const finalBuild = name === 'vue3' ? vue3Build(dir, step, 'final vite build with regenerated compiler evidence')
       : name === 'vue27' ? step(run(dir, process.execPath, ['build.cjs'], 'final Vue 2 template compile'))
       : step(run(dir, local(dir, 'nuxt'), ['build'], 'final nuxt build'));
     summary.classification = [finalTsc, finalVue, finalBuild, ...(finalNuxtCheck ? [finalNuxtCheck] : [])].every(r => r.status === 0) ? 'VERIFIED' : 'REGRESSION';
