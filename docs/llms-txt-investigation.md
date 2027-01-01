@@ -8,7 +8,7 @@ This is an investigation report. It does not add `llms.txt`, `llms-full.txt`, a 
 
 ## Current documentation
 
-The documentation site is an Astro static site with 8 public routes:
+The documentation site is an Astro static site with 8 page entries in `docs/src/pages`:
 
 - `/`
 - `/usage`
@@ -18,6 +18,8 @@ The documentation site is an Astro static site with 8 public routes:
 - `/usage/usecases`
 - `/config`
 - `/config/[section]`
+
+Seven entries are static pages. `/config/[section]` is one dynamic route pattern that generates 7 configuration pages at build time, so the built site has 14 public HTML pages.
 
 The repository already runs `pnpm docs:check` and `pnpm docs:build` in CI. There is no existing `llms.txt`, `llms-full.txt`, `robots.txt`, or sitemap integration in the repository.
 
@@ -55,9 +57,9 @@ A generated file is synchronized with documentation builds and releases because 
 
 ## Discovery link
 
-If an implementation is approved, add one explicit link to `llms.txt` in the README documentation section or documentation site footer. Do not add multiple duplicate calls to action.
+If an implementation is approved, add one explicit link to `llms.txt` in the README documentation section. Do not add a documentation site footer link or other duplicate calls to action initially.
 
-The README is already the main project entry point, while the documentation site is the detailed discovery surface. One link in the README and one discoverable site link are enough.
+The README is already the main project entry point, so one link there is enough to start. Add a documentation site link later only if discovery evidence shows it is needed.
 
 ## llms-full.txt
 
@@ -98,6 +100,6 @@ A practical implementation acceptance bar should require:
 - page metadata to remain the source of truth;
 - generation during `pnpm docs:build`;
 - build checks for required routes and missing links;
-- a single README or documentation discovery link;
+- a single README discovery link;
 - no changes to the CLI or Rust runtime;
 - evidence based on aggregate discovery metrics, not assumptions.
