@@ -35,8 +35,42 @@ Each exact version tuple requires its corresponding ordered built-in plugin-name
 public `compiler-sfc` API, while Vite/plugin-vue versions, plugin inventory, and version receipt
 remain profile-specific. No version ranges are accepted. The Vite 6.4.6 fixture build records
 inline and separate compiler calls and their Vite transform and bundle links. Rust rejects that
-fixture's artifact because `src/App.vue` contains unsupported component tags and the SFC inventory
-is incomplete; that fixture is not classified as supported.
+fixture's artifact because the SFC inventory includes `reproductions/Hidden.vue`, which the build
+does not compile. Independently, the fixture's `src/App.vue` contains unsupported component tags.
+The fixture is not classified as supported.
+
+## SFC inventory boundary
+
+Build evidence currently uses a conservative filesystem inventory rooted at Type Tune's inferred
+project root. It includes regular `.vue` files below non-hidden directories, except dependency,
+VCS, and evidence trees; relevant symlinks are rejected. This inventory is not the selected
+tsconfig's source list. Type Tune's source discovery uses the selected config's `files`, `include`,
+and `exclude` settings and expands some statically resolvable imports. Vite's production graph is
+a third set, determined by its entry points and imports. Neither tsconfig exclusion nor absence from
+the bundle alone proves that an SFC cannot refer to a type being moved.
+
+For a verified build artifact, every inventoried SFC must have a current compiler receipt and an
+observed Vite transform linked to a current emitted chunk. An unbundled SFC inside the inventory
+therefore invalidates build evidence, even when it lies outside the tsconfig include patterns.
+Files outside the project root are outside this filesystem inventory; existing project-boundary
+checks still reject supported imports that cross the boundary. Adding an inventoried SFC after a
+build invalidates the artifact, and a reviewed plan must be regenerated after relevant evidence or
+project input changes.
+
+The root-only evidence validation API does not receive the selected tsconfig or a complete Vue-aware
+compiler membership and dependency graph. Native discovery cannot prove every template and framework
+edge, and a Vite bundle cannot establish membership for unbundled sources. Consequently, the current
+implementation cannot safely narrow its inventory to a tsconfig source list or certify an unbundled
+SFC with the build receipt contract. It retains the unsupported result until such coverage can be
+established; it does not infer exclusion from directory names.
+
+In the original Vue 3 fixture, the selected tsconfig includes `src/**/*.vue`. The verifier also
+inventories `reproductions/Hidden.vue` because it is below the project root. The fixture's Vite
+entry and the evidence build include the four SFCs under `src`, but not that reproduction. The
+reproduction demonstrates an inline template type import: the matrix copies it into `src` and
+checks that vue-tsc sees it while Type Tune reports it unresolved. The original copy is outside the
+configured include patterns, but remains inside the conservative evidence inventory. Its absence
+from the build evidence is an inventory mismatch; no move is authorized by that artifact.
 
 The adapter asserts that Vite's `configFileDependencies` inventory is complete, that public
 compiler calls occurred during its Vite build, and that each compiler result was consumed by the

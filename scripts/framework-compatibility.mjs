@@ -106,6 +106,20 @@ function prepareAndVerifyBaseline(dir, name, summary, step) {
   summary.buildViteVersion = build.output.match(/vite v([\d.]+) building/i)?.[1] ?? null;
   if (name === 'vue3' && build.status === 0) {
     const evidence = JSON.parse(fs.readFileSync(path.join(dir, '.type-tune/vue-vite-build-evidence.json'), 'utf8'));
+    const inventory = [];
+    const visit = (folder, prefix = '') => {
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+        const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) visit(path.join(folder, entry.name), relative);
+        else if (entry.isFile() && entry.name.endsWith('.vue')) inventory.push(relative);
+      }
+    };
+    visit(dir);
+    summary.sfcInventory = inventory;
+    summary.compilerObservedSfc = evidence.sfc.map(sfc => sfc.file);
+    assert.deepEqual(inventory, ['reproductions/Hidden.vue', 'src/App.vue', 'src/Card.vue', 'src/OrderCard.vue', 'src/Plain.vue']);
+    assert(!summary.compilerObservedSfc.includes('reproductions/Hidden.vue'));
     summary.versions.compilerEvidence = evidence.versions;
     summary.versions.evidenceSfc = evidence.sfc.map(sfc => ({ file: sfc.file, calls: sfc.calls.map(call => ({ kind: call.kind, options: call.options })), templateComplete: sfc.templateAnalysis.complete, viteTransforms: sfc.viteTransforms.length, bundle: sfc.bundleFile }));
     assert.deepEqual(evidence.versions, { vite: '6.4.6', pluginVue: '5.2.4', vue: '3.5.45' });

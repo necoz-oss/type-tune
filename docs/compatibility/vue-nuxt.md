@@ -22,7 +22,7 @@ not a claim that the four previously verified moves remain compatible.
 
 | Fixture | Toolchain | PR #47 | Initial PR #48 | Final | Exact remaining restriction |
 | --- | --- | --- | --- | --- | --- |
-| Vue 3 | Vue 3.5.45, TypeScript 6.0.3, vue-tsc 3.3.14, Vite 6.4.6, `@vitejs/plugin-vue` 5.2.4 | VERIFIED | REGRESSION | UNSUPPORTED | `src/App.vue` contains component tags outside the analyzed AST subset, so the complete SFC inventory is not verified. `Order` also has a Vue barrel rewrite blocker. |
+| Vue 3 | Vue 3.5.45, TypeScript 6.0.3, vue-tsc 3.3.14, Vite 6.4.6, `@vitejs/plugin-vue` 5.2.4 | VERIFIED | REGRESSION | UNSUPPORTED | The evidence inventory includes `reproductions/Hidden.vue`, which the fixture build does not compile. `src/App.vue` contains unsupported component tags, `src/OrderCard.vue` uses an unsupported ordinary-script template binding, and `Order` has a Vue barrel rewrite blocker. |
 | Nuxt 3 with `app.vue` | Nuxt 3.17.7, Vue 3.5.46, TypeScript 5.8.3, vue-tsc 2.2.12 | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | Template-only `app.vue` contains `<NuxtPage />`; `pages/index.vue` also has dynamic interpolation. |
 | Nuxt 3 pages-only | Same Nuxt 3 toolchain | VERIFIED | REGRESSION | UNSUPPORTED | `pages/index.vue` contains `{{ person.name }}`. |
 | Nuxt 4 | Nuxt 4.2.2, Vue 3.5.46, TypeScript 5.8.3, vue-tsc 3.3.14 | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | The root config has four project references; the generated app config crosses the native project boundary. |
@@ -43,9 +43,11 @@ The original Vue 3 lockfile resolves exactly to Vite 6.4.6, `@vitejs/plugin-vue`
 3.5.45. A production build using the public plugin-vue compiler override completed with inline and
 separate template calls, effective option receipts, UTF-8 expression ranges, Vite transform links,
 bundle membership, and project fingerprints. The Rust verifier recognizes the exact version and
-plugin profile, then rejects the artifact because its template AST is incomplete for `src/App.vue`.
-The original fixture remains `UNSUPPORTED`: `src/App.vue` uses component tags that
-the template AST subset rejects, leaving the full SFC inventory incomplete and blocking every move.
+plugin profile, then rejects the artifact because the build does not cover the SFC inventory:
+`reproductions/Hidden.vue` is inventoried but not compiled. Independently, `src/App.vue` uses
+component tags outside the template AST subset, and `src/OrderCard.vue` uses a binding from an
+ordinary script's `data()` option, which the current interpolation resolver does not support.
+These limitations block the selected move.
 The fixture's successful type-move assertion was not weakened, and Vue 3 is not marked supported.
 The Vite 7.2.2 / plugin-vue 6.0.2 / Vue 3.5.45 adapter fixture continues to pass separately.
 

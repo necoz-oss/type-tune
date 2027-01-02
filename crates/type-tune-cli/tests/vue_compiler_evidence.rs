@@ -760,6 +760,128 @@ fn controlled_integration_rejects_stale_inputs_before_mutation() {
 }
 
 #[test]
+fn unbundled_sfc_inventory_remains_fail_closed_across_project_settings() {
+    let fixture = Fixture::with_vue();
+    fixture.build_vite_evidence();
+    let scan_args = [
+        "scan",
+        "--project",
+        "tsconfig.json",
+        "--format",
+        "json",
+        "--min-referrers",
+        "2",
+    ];
+    let baseline = fixture.run(&scan_args);
+    assert!(baseline.status.success(), "{}", output_text(&baseline));
+    let baseline_json: serde_json::Value = serde_json::from_slice(&baseline.stdout).unwrap();
+    assert!(
+        baseline_json["analysisLimitations"]
+            .as_array()
+            .is_none_or(|v| v.is_empty()),
+        "{baseline_json}"
+    );
+    let external = tempfile::tempdir().unwrap();
+    fs::write(
+        external.path().join("Outside.vue"),
+        "<template>{{ unknown.call() }}</template>",
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.run(&scan_args).stdout,
+        baseline.stdout,
+        "a file outside the project root must not alter this inventory"
+    );
+    let plan = fixture.run(&[
+        "plan",
+        "--project",
+        "tsconfig.json",
+        "--out",
+        "plan.json",
+        "--markdown",
+        "plan.md",
+        "--min-referrers",
+        "2",
+        "--default-status",
+        "apply",
+    ]);
+    assert!(plan.status.success(), "{}", output_text(&plan));
+
+    for (file, content) in [
+        (
+            "src/Unbundled.vue",
+            "<script setup lang=\"ts\">import type { Person } from './model'; const person: Person = { name: 'Ada' };</script><template><p>{{ person.name }}</p></template>",
+        ),
+        (
+            "src/Unbundled.vue",
+            "<template><p>{{ ({} as import('./model').Person).name }}</p></template>",
+        ),
+        (
+            "outside-include/Unbundled.vue",
+            "<template><p>{{ ({} as import('../src/model').Person).name }}</p></template>",
+        ),
+    ] {
+        fixture.write(file, content);
+        let scan = fixture.run(&scan_args);
+        assert!(scan.status.success(), "{}", output_text(&scan));
+        assert_eq!(
+            scan.stdout,
+            fixture.run(&scan_args).stdout,
+            "scan must be deterministic"
+        );
+        let json: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+        assert!(
+            json["analysisLimitations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["message"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("does not completely cover"))),
+            "{json}"
+        );
+        let before = snapshot(fixture.root());
+        for args in [
+            vec!["apply", "--plan", "plan.json", "--markdown", "plan.md"],
+            vec![
+                "apply",
+                "--plan",
+                "plan.json",
+                "--markdown",
+                "plan.md",
+                "--dry-run",
+            ],
+        ] {
+            let apply = fixture.run(&args);
+            assert!(!apply.status.success(), "{}", output_text(&apply));
+            assert_eq!(snapshot(fixture.root()), before);
+        }
+        fs::remove_file(fixture.root().join(file)).unwrap();
+    }
+    fs::remove_dir(fixture.root().join("outside-include")).unwrap();
+    let config = fs::read(fixture.root().join("tsconfig.json")).unwrap();
+    fixture.write("tsconfig.json", r#"{"compilerOptions":{"strict":true,"noEmit":true,"module":"ESNext","moduleResolution":"Bundler"},"include":["src"],"exclude":["src/Unbundled.vue"]}"#);
+    fixture.write(
+        "src/Unbundled.vue",
+        "<template><p>{{ ({} as import('./model').Person).name }}</p></template>",
+    );
+    let excluded = fixture.run(&scan_args);
+    assert!(excluded.status.success(), "{}", output_text(&excluded));
+    assert!(output_text(&excluded).contains("does not completely cover"));
+    fixture.write("tsconfig.json", r#"{"compilerOptions":{"strict":true,"noEmit":true,"module":"ESNext","moduleResolution":"Bundler"},"include":["src", "outside-include"]}"#);
+    let included = fixture.run(&scan_args);
+    assert!(included.status.success(), "{}", output_text(&included));
+    assert!(output_text(&included).contains("does not completely cover"));
+    let before = snapshot(fixture.root());
+    let apply = fixture.run(&["apply", "--plan", "plan.json", "--markdown", "plan.md"]);
+    assert!(!apply.status.success(), "{}", output_text(&apply));
+    assert_eq!(snapshot(fixture.root()), before);
+    fs::remove_file(fixture.root().join("src/Unbundled.vue")).unwrap();
+    fs::write(fixture.root().join("tsconfig.json"), config).unwrap();
+    assert_eq!(fixture.run(&scan_args).stdout, baseline.stdout);
+}
+
+#[test]
 fn real_vite_build_evidence_is_bound_to_scan_plan_and_apply() {
     let fixture = Fixture::with_vue();
     let card = "<script setup lang=\"ts\">\n// preserve this comment and LF formatting\nimport type { Person } from './model';\nconst { person }: { person: Person } = defineProps<{ person: Person }>();\n</script>\n<template><p>🧭 {{ person.name }} + {{ person.name }} · {{ person.name }}</p></template>\n";
